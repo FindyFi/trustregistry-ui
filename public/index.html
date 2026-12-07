@@ -526,7 +526,8 @@
             const n = document.createElement('td')
             n.className = 'name'
             const a = document.createElement('a')
-            a.href = subordinate.identifier
+            // only link https identifiers: anything else (e.g. javascript:) must not become a link
+            if (/^https:\/\//i.test(subordinate.identifier)) a.href = subordinate.identifier
             a.textContent = subName
             n.appendChild(a)
             tr.appendChild(n)
@@ -539,7 +540,9 @@
             ca.textContent = 'get'
             conf.appendChild(ca)
             const ta = document.createElement('a')
-            ta.href = subordinate.identifier.replace(/\/$/, '') + '/.well-known/openid-federation'
+            if (/^https:\/\//i.test(subordinate.identifier)) {
+              ta.href = subordinate.identifier.replace(/\/$/, '') + '/.well-known/openid-federation'
+            }
             ta.lang = 'en'
             ta.textContent = 'target'
             conf.appendChild(document.createTextNode(' '))
@@ -613,10 +616,15 @@
               e.preventDefault()
               if (!confirm(`Delete subordinate ${subordinate.id}?`)) return
               fetch(`./api/subordinates/${encodeURIComponent(subordinate.id)}`, {method: 'DELETE'})
-                .then(async resp => { console.log(await resp.json(), null, 1) } )
-                .then(() => { 
+                .then(async resp => {
+                  const body = await resp.json().catch(() => ({}))
+                  if (!resp.ok) {
+                    alert(body.error || `Failed to delete subordinate (${resp.status})`)
+                    return
+                  }
+                  console.log(body)
                   list.removeChild(tr)
-                  loadTenants()
+                  if (currentUser?.isAdmin) loadTenants()
                 })
             }
             del.appendChild(da)

@@ -5,6 +5,7 @@ import session from 'express-session'
 import bcrypt from 'bcryptjs'
 import { Admin } from '@findyfi/trustregistry-admin'
 import {db, initDb} from './db.js'
+import {safeFetch, isHttpsUrl, UnsafeUrlError} from './lib/safe-fetch.js'
 
 const apiUrl = process.env.API_URL
 const publicUrl = process.env.PUBLIC_URL
@@ -84,6 +85,35 @@ app.use((req, res, next) => {
   next()
 })
 
+function requireAdmin(req, res, next) {
+  if (!req.session.isAdmin) return res.status(403).json({error: 'Forbidden'})
+  next()
+}
+
+// Admins may access every subordinate; tenant users only those mapped to their tenant.
+async function canAccessSubordinate(req, subId) {
+  if (req.session.isAdmin) return true
+  const tenantMap = await readTenantMap()
+  return tenantMap[subId] === req.session.tenantUsername
+}
+
+async function findSubordinate(predicate) {
+  const subs = await oidf.getSubordinates()
+  return subs.find(predicate) || null
+}
+
+const findSubordinateById = id => findSubordinate(sub => String(sub.id) === String(id))
+const findSubordinateByIdentifier = identifier => findSubordinate(sub => sub.identifier === identifier)
+
+// Tenant accounts (and root) are shared infrastructure, not per-subordinate accounts:
+// they must not be wiped or deleted as a side effect of subordinate operations.
+async function isTenantAccount(username) {
+  if (username === 'root') return true
+  const tenantMap = await readTenantMap()
+  if (Object.values(tenantMap).includes(username)) return true
+  return !!await db('users').where({tenant_username: username}).first()
+}
+
 // --- User management (admin only) ---
 
 app.get('/api/users', async (req, res) => {
@@ -106,10 +136,15 @@ app.post('/api/users', async (req, res) => {
   if (!is_admin && !tenant_username) return res.status(400).json({error: 'tenant_username is required for non-admin users'})
   try {
     const password_hash = await bcrypt.hash(password, 10)
-    const [id] = await db('users').insert({username, password_hash, tenant_username: is_admin ? null : tenant_username, is_admin: !!is_admin})
+    // returning() is needed on Postgres, where insert() otherwise resolves to a driver result object
+    const [row] = await db('users')
+      .insert({username, password_hash, tenant_username: is_admin ? null : tenant_username, is_admin: !!is_admin})
+      .returning('id')
+    const id = row?.id ?? row
     res.status(201).json({id, username, tenant_username, is_admin: !!is_admin})
   } catch (e) {
-    if (e.code === 'SQLITE_CONSTRAINT' || e.code === '23505') {
+    // better-sqlite3 reports SQLITE_CONSTRAINT_UNIQUE; Postgres reports 23505
+    if (e.code?.startsWith('SQLITE_CONSTRAINT') || e.code === '23505') {
       return res.status(409).json({error: `User "${username}" already exists`})
     }
     console.error(e)
@@ -129,7 +164,7 @@ app.delete('/api/users/:id', async (req, res) => {
   }
 })
 
-app.get('/api/accounts', async (req, res) => {
+app.get('/api/accounts', requireAdmin, async (req, res) => {
   try {
     const accs = await oidf.accounts()
     res.json(accs)
@@ -139,7 +174,7 @@ app.get('/api/accounts', async (req, res) => {
   }
 })
 
-app.get('/api/tenants', async (req, res) => {
+app.get('/api/tenants', requireAdmin, async (req, res) => {
   try {
     const accounts = await oidf.accounts()
     for (const acc of accounts) {
@@ -156,13 +191,19 @@ app.get('/api/tenants', async (req, res) => {
 
 app.get('/api/configuration/:id', async (req, res) => {
   const subId = req.params.id
-  const acc = await getAccountByIdentifier(oidf, subId)
-  if (!acc) {
-    res.status(404).json({error: `Account with identifier ${subId} not found`})
-    return
-  }
-  if (acc.username === 'root') { acc.username = null}
   try {
+    if (!req.session.isAdmin) {
+      const sub = await findSubordinateByIdentifier(subId)
+      if (!sub || !await canAccessSubordinate(req, sub.id)) {
+        return res.status(403).json({error: 'Forbidden'})
+      }
+    }
+    const acc = await getAccountByIdentifier(oidf, subId)
+    if (!acc) {
+      res.status(404).json({error: `Account with identifier ${subId} not found`})
+      return
+    }
+    if (acc.username === 'root') { acc.username = null}
     let key = null
     const keys = await oidf.getKeys(acc.username)
     // console.log(JSON.stringify(keys, null, 1))
@@ -221,6 +262,7 @@ app.get('/api/subordinates', async (req, res) => {
 
 app.get('/api/subordinates/:id', async (req, res) => {
   try {
+    if (!await canAccessSubordinate(req, req.params.id)) return res.status(403).json({error: 'Forbidden'})
     res.json(await oidf.getSubordinateStatement(req.params.id))
   } catch (e) {
     console.error(e)
@@ -235,18 +277,24 @@ app.post('/api/subordinates', async (req, res) => {
     const results = {}
 
     const identifier = json.identifier?.trim()
-    if (!identifier) {
-      results.identifierError = 'identifier is required in the request body'
+    if (!isHttpsUrl(identifier)) {
+      return res.status(400).json({error: 'identifier must be an https URL'})
     }
     const name = json.metadata?.federation_entity?.display_name
     if (!name) {
-      results.nameError = 'metadata.federation_entity.display_name is required in the request body'
+      return res.status(400).json({error: 'metadata.federation_entity.display_name is required'})
     }
-    if (results.identifierError || results.nameError) {
-      throw new Error(JSON.stringify(results))
+
+    // Re-adding an identifier wipes its account's metadata and hints, so only its owner may do it
+    const existingSub = await findSubordinateByIdentifier(identifier)
+    if (existingSub && !await canAccessSubordinate(req, existingSub.id)) {
+      return res.status(403).json({error: 'Forbidden'})
     }
 
     let acc = await getAccountByIdentifier(oidf, identifier)
+    if (acc && !existingSub && !req.session.isAdmin && await isTenantAccount(acc.username)) {
+      return res.status(403).json({error: 'Forbidden'})
+    }
 /*
     if (acc && acc.username == name) {
       results['Existing account'] = acc
@@ -306,6 +354,21 @@ app.put('/api/subordinates/:id', async (req, res) => {
     // console.log(`modifying the subordinate ${subId}`, JSON.stringify(json, null, 1))
     const results = {}
     json.identifier = json.identifier?.trim()
+    const existing = await findSubordinateById(subId)
+    if (!existing) return res.status(404).json({error: `Subordinate ${subId} not found`})
+    if (!await canAccessSubordinate(req, subId)) return res.status(403).json({error: 'Forbidden'})
+    if (!isHttpsUrl(json.identifier)) {
+      return res.status(400).json({error: 'identifier must be an https URL'})
+    }
+    if (json.identifier !== existing.identifier && !req.session.isAdmin) {
+      // Changing the identifier must not let a tenant user take over another entity's account
+      const other = await findSubordinateByIdentifier(json.identifier)
+      const otherAcc = await getAccountByIdentifier(oidf, json.identifier)
+      if ((other && !await canAccessSubordinate(req, other.id)) ||
+          (otherAcc && !other && await isTenantAccount(otherAcc.username))) {
+        return res.status(403).json({error: 'Forbidden'})
+      }
+    }
     let acc = await getAccountByIdentifier(oidf, json.identifier)
     console.log('Existing account for identifier', json.identifier, acc)
     if (!acc) {
@@ -377,14 +440,21 @@ app.delete('/api/subordinates/:id', async (req, res) => {
   console.log('DELETING', req.params.id)
   try {
     const results = {}
-    const acc = await getAccountByIdentifier(oidf, req.params.id)
-    if (acc) {
+    const sub = await findSubordinateById(req.params.id)
+    if (!sub) return res.status(404).json({error: `Subordinate ${req.params.id} not found`})
+    if (!await canAccessSubordinate(req, sub.id)) return res.status(403).json({error: 'Forbidden'})
+    // The route takes the subordinate id; its account is keyed by the identifier URL
+    const acc = await getAccountByIdentifier(oidf, sub.identifier)
+    if (acc && await isTenantAccount(acc.username)) {
+      results['Kept tenant account'] = acc.username
+    }
+    else if (acc) {
       results['Deleted authority hints'] = await deleteAuthorityHints(oidf, acc.username, null)
       results['Deleted entity metadata'] = await deleteMetadata(oidf, acc.username, null)
       results['Deleted account'] = await oidf.deleteAccount(acc.username)
     }
     else {
-      console.warn(`No account found for identifier ${req.params.id}`)
+      console.warn(`No account found for identifier ${sub.identifier}`)
     }
     results['Deleted subordinate'] = await oidf.deleteSubordinate(req.params.id)
     const tenantMap = await readTenantMap()
@@ -399,21 +469,22 @@ app.delete('/api/subordinates/:id', async (req, res) => {
 
 app.get('/api/proxy/:uri', async (req, res) => {
   try {
-    const resp = await fetch(req.params.uri)
-    if (resp.ok) {
-      if (resp.headers['Content-Type'] == 'application/json') {
-        res.json(await resp.json())
-        return
-      }
-      else {
-        res.send(await resp.text())
-        return
-      }
+    const resp = await safeFetch(req.params.uri)
+    if (!resp.ok) {
+      return res.status(502).json({error: `${req.params.uri} returned ${resp.status}`})
     }
-    res.status(404).json({error: `${req.params.uri} not found`})
+    // Never relay upstream content as HTML on this origin
+    res.set('X-Content-Type-Options', 'nosniff')
+    if (resp.headers.get('Content-Type')?.includes('json')) {
+      res.json(await resp.json())
+    }
+    else {
+      res.type('text/plain').send(await resp.text())
+    }
   } catch (e) {
+    if (e instanceof UnsafeUrlError) return res.status(400).json({error: e.message})
     console.error(e)
-    res.status(500).json(e)
+    res.status(502).json({error: `Could not fetch ${req.params.uri}`})
   }
 })
 
@@ -421,6 +492,9 @@ app.get('/api/getMetadata/:metadataKey/:identifier', async (req, res) => {
   // console.log(req.params)
   try {
     const {identifier, metadataKey} = req.params
+    if (!isHttpsUrl(identifier)) {
+      return res.status(400).json({error: 'identifier must be an https URL'})
+    }
 
     let actorMetadata
     // first, try the "modern" .well-known location
@@ -429,7 +503,7 @@ app.get('/api/getMetadata/:metadataKey/:identifier', async (req, res) => {
     url1.pathname = path1
     actorMetadata = url1.toString()
     // console.log('Fetching metadata from', actorMetadata)
-    let resp = await fetch(actorMetadata, {headers: {'Accept': 'application/json'}})
+    let resp = await safeFetch(actorMetadata, {headers: {'Accept': 'application/json'}})
     if (resp.status == 404) {
       // if not found, try the legacy location
       const url2 = new URL(identifier)
@@ -437,7 +511,7 @@ app.get('/api/getMetadata/:metadataKey/:identifier', async (req, res) => {
       url2.pathname = path2
       actorMetadata = url2.toString()
       // console.log('Fetching metadata from', actorMetadata)
-      resp = await fetch(actorMetadata)
+      resp = await safeFetch(actorMetadata, {headers: {'Accept': 'application/json'}})
     }
     if (resp.ok) {
       try {
@@ -452,6 +526,7 @@ app.get('/api/getMetadata/:metadataKey/:identifier', async (req, res) => {
     console.warn(resp.status, actorMetadata)
     res.status(404).json({error: `Could not get ${actorMetadata}`})
   } catch (e) {
+    if (e instanceof UnsafeUrlError) return res.status(400).json({error: e.message})
     console.error(e)
     res.status(500).json(e)
   }
