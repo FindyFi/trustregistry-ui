@@ -54,24 +54,25 @@ npm ci
 
 ### First-time setup
 
-Create the first admin user:
+Create the first admin user (passwords must be at least 8 characters):
 
 ```bash
 node scripts/add-user.js --username admin --password <password> --admin
 ```
 
-To add a tenant user, first find the tenant's account username from the running server:
+### Users and tenants
+
+Administrators manage users in the **Users** section of the UI: add a user, change their tenant, administrator rights or password, or delete them. Administrators can't delete themselves or remove their own administrator rights.
+
+A *tenant* is just a name. Users with a tenant see and manage only that tenant's subordinates; administrators see all of them. A tenant exists as soon as a user or a subordinate is assigned to it, and the Tenant dropdown lists the tenants in use. If the name is also a registry account's username (see `/api/accounts`), the dropdown shows that account's display name.
+
+- A subordinate added by a tenant user belongs to their tenant. A subordinate added by an administrator belongs to the tenant in its **Tenant** field, which defaults to the tenant selected in the header.
+- An administrator can move a subordinate to another tenant, or remove it from any tenant, with the **Tenant** field in its edit form.
+
+Users can also be created from the command line:
 
 ```bash
-curl http://localhost:3000/api/accounts   # requires an admin session; use after login
-```
-
-`/api/accounts` lists every account in the registry. `/api/tenants` (and the Tenant dropdown) lists only the tenants in use: usernames assigned to a user or to a subordinate.
-
-Then create the user:
-
-```bash
-node scripts/add-user.js --username alice --password <password> --tenant <tenant-username>
+node scripts/add-user.js --username alice --password <password> --tenant <tenant-name>
 ```
 
 ## Running locally

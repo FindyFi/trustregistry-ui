@@ -173,6 +173,14 @@ main {
   color: var(--color-error);
   background: rgba(220,38,38,0.06);
 }
+.btn-icon:disabled,
+.btn-icon:disabled:hover {
+  border-color: var(--color-border);
+  color: var(--color-text-muted);
+  background: transparent;
+  cursor: not-allowed;
+  opacity: 0.4;
+}
 
 /* ─── Table card ─── */
 
@@ -268,9 +276,9 @@ td.modify, td.delete { text-align: center; white-space: nowrap; width: 5rem; }
 }
 #drawer-overlay.active { display: block; }
 
-/* ─── Add / Edit drawer ─── */
+/* ─── Add / Edit drawers (subordinate, user) ─── */
 
-#add {
+.drawer {
   position: fixed;
   top: 0;
   right: 0;
@@ -286,7 +294,7 @@ td.modify, td.delete { text-align: center; white-space: nowrap; width: 5rem; }
   transform: translateX(110%);
   transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
 }
-#add.shown { transform: translateX(0); }
+.drawer.shown { transform: translateX(0); }
 
 .drawer-header {
   background: linear-gradient(16deg, var(--color-dark) 0%, var(--color-primary) 100%);
@@ -303,7 +311,7 @@ td.modify, td.delete { text-align: center; white-space: nowrap; width: 5rem; }
   margin: 0;
 }
 
-#close-drawer {
+.close-drawer {
   background: transparent;
   border: none;
   color: rgba(255,255,255,0.8);
@@ -314,7 +322,7 @@ td.modify, td.delete { text-align: center; white-space: nowrap; width: 5rem; }
   border-radius: calc(var(--radius) / 2);
   transition: color 0.15s, background 0.15s;
 }
-#close-drawer:hover {
+.close-drawer:hover {
   color: #fff;
   background: rgba(255,255,255,0.15);
 }
@@ -345,6 +353,7 @@ td.modify, td.delete { text-align: center; white-space: nowrap; width: 5rem; }
 }
 
 .drawer-body input[type="text"],
+.drawer-body input[type="password"],
 .drawer-body input[type="url"] {
   width: 100%;
   border: 1.5px solid var(--color-border);
@@ -358,6 +367,7 @@ td.modify, td.delete { text-align: center; white-space: nowrap; width: 5rem; }
   background: #fff;
 }
 .drawer-body input[type="text"]:focus,
+.drawer-body input[type="password"]:focus,
 .drawer-body input[type="url"]:focus {
   border-color: var(--color-primary);
   box-shadow: 0 0 0 3px rgba(10,0,190,0.1);
@@ -379,6 +389,13 @@ td.modify, td.delete { text-align: center; white-space: nowrap; width: 5rem; }
 .drawer-body textarea:focus {
   border-color: var(--color-primary);
   box-shadow: 0 0 0 3px rgba(10,0,190,0.1);
+}
+
+/* locked fields: the identifier and the username can't be changed when editing */
+.drawer-body input:disabled {
+  background: var(--color-background);
+  color: var(--color-text-muted);
+  cursor: not-allowed;
 }
 
 /* Role chips */
@@ -436,15 +453,15 @@ td.modify, td.delete { text-align: center; white-space: nowrap; width: 5rem; }
   background: var(--color-surface);
 }
 
-#add-error {
+#add-error, .drawer-error {
   flex-shrink: 0;
   margin: 0;
   padding: 0.75rem 1.5rem 0;
 }
 
 /* Add/edit drawer labels: translated copies keep these classes, so this works in every language */
-#add:not(.editing) .when-editing,
-#add.editing .when-adding {
+.drawer:not(.editing) .when-editing,
+.drawer.editing .when-adding {
   display: none;
 }
 
@@ -466,6 +483,24 @@ td.modify, td.delete { text-align: center; white-space: nowrap; width: 5rem; }
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
+
+.hint {
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+  margin: 0.375rem 0 0;
+}
+
+.form-group label.checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+
+/* ─── Users ─── */
+
+#users-section { margin-top: 2.5rem; }
+thead th.col-admin, td.admin { text-align: center; }
 
 /* ─── Login screen ─── */
 
@@ -633,5 +668,5 @@ td.modify, td.delete { text-align: center; white-space: nowrap; width: 5rem; }
   main { padding: 1rem 0.75rem; }
   .list-header { flex-wrap: wrap; gap: 0.75rem; }
   .col-config, .col-stmt, td.config, td.statement { display: none; }
-  #add { width: 100vw; }
+  .drawer { width: 100vw; }
 }

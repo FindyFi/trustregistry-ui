@@ -35,6 +35,33 @@
     "Save": {
         "fi": "Tallenna"
     },
+    "Users": {
+        "fi": "Käyttäjät"
+    },
+    "Add user": {
+        "fi": "Lisää käyttäjä"
+    },
+    "Edit user": {
+        "fi": "Muokkaa käyttäjää"
+    },
+    "Tenant": {
+        "fi": "Asiakas"
+    },
+    "Administrator": {
+        "fi": "Ylläpitäjä"
+    },
+    "Administrator (all tenants)": {
+        "fi": "Ylläpitäjä (kaikki asiakkaat)"
+    },
+    "Created": {
+        "fi": "Luotu"
+    },
+    "Leave empty to keep the current password": {
+        "fi": "Jätä tyhjäksi, jos et halua vaihtaa salasanaa"
+    },
+    "Users of this tenant can see and manage this subordinate": {
+        "fi": "Tämän asiakkaan käyttäjät voivat nähdä ja muokata tätä jäsentä"
+    },
     "From OID4VC": {
         "fi": "OID4VC:stä"
     },

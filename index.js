@@ -166,23 +166,36 @@ async function isTenantAccount(username) {
 
 // --- User management (admin only) ---
 
-app.get('/api/users', async (req, res) => {
-  if (!req.session.isAdmin) return res.status(403).json({error: 'Forbidden'})
+const MIN_PASSWORD_LENGTH = 8
+
+const userColumns = ['id', 'username', 'tenant_username', 'is_admin', 'created_at']
+const publicUser = user => ({...user, is_admin: !!user.is_admin})
+
+function passwordError(password) {
+  if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH) {
+    return `password must be at least ${MIN_PASSWORD_LENGTH} characters`
+  }
+  return null
+}
+
+const isUniqueViolation = e => e.code?.startsWith('SQLITE_CONSTRAINT') || e.code === '23505'
+
+app.get('/api/users', requireAdmin, async (req, res) => {
   try {
-    const users = await db('users').select('id', 'username', 'tenant_username', 'is_admin', 'created_at')
-    res.json(users)
+    const users = await db('users').select(userColumns).orderBy('username')
+    res.json(users.map(publicUser))
   } catch (e) {
     console.error(e)
     res.status(500).json({error: 'Internal server error'})
   }
 })
 
-app.post('/api/users', async (req, res) => {
-  if (!req.session.isAdmin) return res.status(403).json({error: 'Forbidden'})
+app.post('/api/users', requireAdmin, async (req, res) => {
   const {password, is_admin} = req.body
   const username = req.body.username?.trim()
   const tenant_username = req.body.tenant_username?.trim()
   if (!username || !password) return res.status(400).json({error: 'username and password are required'})
+  if (passwordError(password)) return res.status(400).json({error: passwordError(password)})
   if (!is_admin && !tenant_username) return res.status(400).json({error: 'tenant_username is required for non-admin users'})
   try {
     const password_hash = await bcrypt.hash(password, 10)
@@ -191,10 +204,10 @@ app.post('/api/users', async (req, res) => {
       .insert({username, password_hash, tenant_username: is_admin ? null : tenant_username, is_admin: !!is_admin})
       .returning('id')
     const id = row?.id ?? row
-    res.status(201).json({id, username, tenant_username, is_admin: !!is_admin})
+    res.status(201).json({id, username, tenant_username: is_admin ? null : tenant_username, is_admin: !!is_admin})
   } catch (e) {
     // better-sqlite3 reports SQLITE_CONSTRAINT_UNIQUE; Postgres reports 23505
-    if (e.code?.startsWith('SQLITE_CONSTRAINT') || e.code === '23505') {
+    if (isUniqueViolation(e)) {
       return res.status(409).json({error: `User "${username}" already exists`})
     }
     console.error(e)
@@ -202,8 +215,42 @@ app.post('/api/users', async (req, res) => {
   }
 })
 
-app.delete('/api/users/:id', async (req, res) => {
-  if (!req.session.isAdmin) return res.status(403).json({error: 'Forbidden'})
+// Change a user's tenant, administrator rights or password. Fields left out are kept.
+app.patch('/api/users/:id', requireAdmin, async (req, res) => {
+  try {
+    const user = await db('users').where({id: req.params.id}).first()
+    if (!user) return res.status(404).json({error: 'User not found'})
+    const isSelf = String(user.id) === String(req.session.userId)
+    const changes = {}
+
+    const isAdmin = 'is_admin' in req.body ? !!req.body.is_admin : !!user.is_admin
+    if (isSelf && !isAdmin) {
+      return res.status(400).json({error: 'You cannot remove your own administrator rights'})
+    }
+    const tenant = 'tenant_username' in req.body ? req.body.tenant_username?.trim() || null : user.tenant_username
+    if (!isAdmin && !tenant) {
+      return res.status(400).json({error: 'tenant_username is required for non-admin users'})
+    }
+    changes.is_admin = isAdmin
+    changes.tenant_username = isAdmin ? null : tenant
+
+    if (req.body.password) {
+      if (passwordError(req.body.password)) return res.status(400).json({error: passwordError(req.body.password)})
+      changes.password_hash = await bcrypt.hash(req.body.password, 10)
+    }
+    await db('users').where({id: user.id}).update(changes)
+    // the changed user's open sessions pick this up on their next request (see requireUser)
+    res.json(publicUser(await db('users').where({id: user.id}).first(userColumns)))
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({error: 'Internal server error'})
+  }
+})
+
+app.delete('/api/users/:id', requireAdmin, async (req, res) => {
+  if (String(req.params.id) === String(req.session.userId)) {
+    return res.status(400).json({error: 'You cannot delete your own user'})
+  }
   try {
     const deleted = await db('users').where({id: req.params.id}).delete()
     if (!deleted) return res.status(404).json({error: 'User not found'})
@@ -387,7 +434,7 @@ app.post('/api/subordinates', async (req, res) => {
 
     const sub = await oidf.addSubordinate(identifier)
     results['New subordinate'] = sub
-    const tenant = req.session.isAdmin ? json.tenant : req.session.tenantUsername
+    const tenant = req.session.isAdmin ? tenantName(json.tenant) : req.session.tenantUsername
     if (tenant) {
       const tenantMap = await readTenantMap()
       tenantMap[sub.id] = tenant
@@ -480,6 +527,10 @@ app.put('/api/subordinates/:id', async (req, res) => {
       results['Deleted existing authority hint'] = await oidf.deleteAuthorityHint(hint.id, acc.username)
     }
     results['Added authority hint'] = await oidf.addAuthorityHint(publicUrl, acc.username)
+    if (req.session.isAdmin && 'tenant' in json) {
+      // admins can move a subordinate to another tenant; an empty value removes it from any tenant
+      results['Tenant'] = await setSubordinateTenant(subId, tenantName(json.tenant))
+    }
     results['Published subordinate metadata'] = await oidf.publishSubordinateStatement(subId)
     res.json(results)
   } catch (e) {
@@ -758,6 +809,16 @@ async function deleteSubordinateKeySets(oidf, subId) {
     results[key.id] = await oidf.deleteSubordinateJWKS(subId, key.id)
   }
   return results
+}
+
+const tenantName = value => typeof value === 'string' ? value.trim() || null : null
+
+async function setSubordinateTenant(subId, tenant) {
+  const tenantMap = await readTenantMap()
+  if (tenant) tenantMap[subId] = tenant
+  else delete tenantMap[subId]
+  await writeTenantMap(tenantMap)
+  return tenant
 }
 
 async function readTenantMap() {

@@ -21,6 +21,10 @@ if (!values.username || !values.password) {
   console.error('  --admin grants super-admin access (all tenants); --tenant is not required for admins.')
   process.exit(1)
 }
+if (values.password.length < 8) {
+  console.error('Error: the password must be at least 8 characters')
+  process.exit(1)
+}
 if (!values.admin && !values.tenant) {
   console.error('Error: --tenant is required for non-admin users')
   process.exit(1)

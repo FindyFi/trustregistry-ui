@@ -92,13 +92,40 @@
      <tbody id="list"></tbody>
     </table>
    </div>
+
+   <!-- User management (administrators only) -->
+   <section id="users-section" hidden>
+    <div class="list-header">
+     <h2 lang="en">Users</h2>
+     <button id="add-user-btn" type="button" class="btn btn-primary">+ <span lang="en">Add user</span></button>
+    </div>
+    <div class="table-card">
+     <table>
+      <caption lang="en">Users</caption>
+      <thead>
+       <tr>
+        <th role="columnheader" lang="en">Username</th>
+        <th role="columnheader" lang="en">Tenant</th>
+        <th role="columnheader" lang="en" class="col-admin">Administrator</th>
+        <th role="columnheader" lang="en">Created</th>
+        <th role="columnheader" lang="en">Edit</th>
+        <th role="columnheader" lang="en">Delete</th>
+       </tr>
+      </thead>
+      <tbody id="user-list"></tbody>
+     </table>
+    </div>
+   </section>
   </main>
+
+  <!-- tenant names offered in the tenant fields; any new name can be typed too -->
+  <datalist id="tenant-options"></datalist>
 
   <!-- Drawer overlay -->
   <div id="drawer-overlay"></div>
 
   <!-- Add / Edit drawer -->
-  <form id="add">
+  <form id="add" class="drawer">
    <input type="hidden" id="id">
    <div class="drawer-header">
     <!-- both labels are always in the DOM (so translate-element translates both);
@@ -107,13 +134,17 @@
      <span lang="en" class="when-adding">Add subordinate</span>
      <span lang="en" class="when-editing">Edit subordinate</span>
     </h2>
-    <button type="button" id="close-drawer" aria-label="Close">&#x2715;</button>
+    <button type="button" id="close-drawer" class="close-drawer" aria-label="Close">&#x2715;</button>
    </div>
    <div class="drawer-body">
     <fieldset>
      <div class="form-group">
       <label for="identifier" lang="en">Identifier</label>
       <input id="identifier" type="url" placeholder="https://example.com" pattern="https://.*" value="" required>
+     </div>
+     <div class="form-group" id="sub-tenant-group" hidden>
+      <label for="sub-tenant" lang="en" title="Users of this tenant can see and manage this subordinate">Tenant</label>
+      <input id="sub-tenant" type="text" list="tenant-options" autocomplete="off">
      </div>
      <div class="form-group">
       <label for="display-name" lang="en" title="A human-readable name of the Entity to be presented to the End-User">Display Name</label>
@@ -205,6 +236,49 @@
    </div>
   </form>
 
+  <!-- Add / Edit user drawer -->
+  <form id="user-form" class="drawer">
+   <input type="hidden" id="user-id">
+   <div class="drawer-header">
+    <h2>
+     <span lang="en" class="when-adding">Add user</span>
+     <span lang="en" class="when-editing">Edit user</span>
+    </h2>
+    <button type="button" class="close-drawer" aria-label="Close">&#x2715;</button>
+   </div>
+   <div class="drawer-body">
+    <fieldset>
+     <div class="form-group">
+      <label for="user-username" lang="en">Username</label>
+      <input id="user-username" type="text" autocomplete="off" required>
+     </div>
+     <div class="form-group">
+      <label for="user-password" lang="en">Password</label>
+      <input id="user-password" type="password" autocomplete="new-password" minlength="8">
+      <p class="hint when-editing" lang="en">Leave empty to keep the current password</p>
+     </div>
+     <div class="form-group">
+      <label class="checkbox-label">
+       <input id="user-is-admin" type="checkbox">
+       <span lang="en">Administrator (all tenants)</span>
+      </label>
+     </div>
+     <div class="form-group" id="user-tenant-group">
+      <label for="user-tenant" lang="en">Tenant</label>
+      <input id="user-tenant" type="text" list="tenant-options" autocomplete="off">
+     </div>
+    </fieldset>
+   </div>
+   <p id="user-error" class="error drawer-error" hidden></p>
+   <div class="drawer-footer">
+    <button type="submit" class="btn btn-primary">
+     <span lang="en" class="when-adding">Add</span>
+     <span lang="en" class="when-editing">Save</span>
+    </button>
+    <button type="button" class="btn btn-outline cancel-drawer"><span lang="en">Cancel</span></button>
+   </div>
+  </form>
+
   <script>
 
     const metadataMap = {
@@ -219,6 +293,7 @@
     let currentUser = null
 
     const tenantSelect = document.getElementById('tenant-select')
+    const tenantOptions = document.getElementById('tenant-options')
     async function loadTenants() {
       const resp = await fetch('./api/tenants')
       if (!resp.ok) return
@@ -231,6 +306,12 @@
         opt.textContent = t.name || t.identifier || t.username
         tenantSelect.appendChild(opt)
       }
+      tenantOptions.replaceChildren(...tenants.map(t => {
+        const opt = document.createElement('option')
+        opt.value = t.username
+        if (t.name && t.name !== t.username) opt.label = t.name
+        return opt
+      }))
     }
     tenantSelect.onchange = function () {
       selectedTenant = this.value
@@ -241,6 +322,7 @@
       document.getElementById('login-screen').hidden = false
       document.getElementById('user-info').hidden = true
       document.getElementById('tenant-area').hidden = true
+      document.getElementById('users-section').hidden = true
       document.getElementById('login-username').focus()
     }
 
@@ -249,9 +331,13 @@
       document.getElementById('login-screen').hidden = true
       document.getElementById('user-info').hidden = false
       document.getElementById('logged-in-as').textContent = user.username
+      // admin-only parts: tenant selector, users section, tenant field of a subordinate
+      document.getElementById('users-section').hidden = !user.isAdmin
+      document.getElementById('sub-tenant-group').hidden = !user.isAdmin
       if (user.isAdmin) {
         document.getElementById('tenant-area').hidden = false
         loadTenants()
+        loadUsers()
       } else {
         selectedTenant = user.tenantUsername
       }
@@ -310,6 +396,7 @@
     const jwksInput = document.getElementById('jwks')
     const submitBtn = document.getElementById('submit')
     const cancel = document.getElementById('cancel')
+    const subTenant = document.getElementById('sub-tenant')
 
     updateFederationEntity()
 
@@ -318,6 +405,7 @@
        //  alert('Please select a tenant before adding a subordinate.')
        // return
       }
+      subTenant.value = selectedTenant || ''
       addForm.classList.add('shown')
       overlay.classList.add('active')
       addError.hidden = true
@@ -337,7 +425,9 @@
     closeDrawerBtn.onclick = closeDrawer
     cancel.onclick = closeDrawer
     overlay.onclick = function (e) {
-      if (e.target === overlay) closeDrawer()
+      if (e.target !== overlay) return
+      closeDrawer()
+      closeUserDrawer()
     }
 
     identifier.onchange = async function (e) {
@@ -463,9 +553,10 @@
       if (hiddenId.value) {
         addUrl += '/' + hiddenId.value
         params.method = 'PUT'
-      } else {
+      }
+      if (currentUser?.isAdmin) {
         const body = JSON.parse(params.body)
-        body.tenant = selectedTenant
+        body.tenant = subTenant.value.trim()
         params.body = JSON.stringify(body)
       }
       submitBtn.disabled = true
@@ -475,6 +566,7 @@
         if (resp.ok) {
           closeDrawer()
           getList()
+          if (currentUser?.isAdmin) loadTenants() // a new tenant name may have been used
         } else {
           let message = 'Failed to save subordinate.'
           try {
@@ -602,6 +694,7 @@
           keywords.value = subordinate?.metadata?.federation_entity?.keywords?.join(', ') || ''
           contact.value = subordinate?.metadata?.federation_entity?.contacts?.join(', ') || ''
           policy.value = subordinate?.metadata?.federation_entity?.policy_uri || ''
+          subTenant.value = subordinate.tenant || ''
           // copy, don't delete: the row's data must survive the drawer being reopened
           const {roles, ...metadata} = subordinate.metadata || {}
           for (const roleId in roles || {}) {
@@ -641,6 +734,135 @@
         del.appendChild(da)
         tr.appendChild(del)
       return tr
+    }
+
+    // --- User management (administrators only) ---
+
+    const userList = document.getElementById('user-list')
+    const userForm = document.getElementById('user-form')
+    const userId = document.getElementById('user-id')
+    const userUsername = document.getElementById('user-username')
+    const userPassword = document.getElementById('user-password')
+    const userIsAdmin = document.getElementById('user-is-admin')
+    const userTenant = document.getElementById('user-tenant')
+    const userTenantGroup = document.getElementById('user-tenant-group')
+    const userError = document.getElementById('user-error')
+
+    async function loadUsers() {
+      const resp = await fetch('./api/users')
+      if (!resp.ok) return
+      const users = await resp.json()
+      userList.replaceChildren(...users.map(buildUserRow))
+    }
+
+    function cell(content, className) {
+      const td = document.createElement('td')
+      if (className) td.className = className
+      if (content instanceof Node) td.appendChild(content)
+      else td.textContent = content ?? ''
+      return td
+    }
+
+    function iconButton(label, className, onclick) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = `btn-icon ${className}`
+      const span = document.createElement('span')
+      span.lang = 'en'
+      span.textContent = label
+      button.appendChild(span)
+      button.onclick = onclick
+      return button
+    }
+
+    function buildUserRow(user) {
+      const tr = document.createElement('tr')
+      const isSelf = user.username === currentUser?.username
+      tr.appendChild(cell(user.username))
+      let tenant = user.tenant_username
+      if (user.is_admin) {
+        tenant = document.createElement('span')
+        tenant.lang = 'en'
+        tenant.textContent = 'All tenants'
+      }
+      tr.appendChild(cell(tenant))
+      tr.appendChild(cell(user.is_admin ? '✓' : '', 'admin'))
+      tr.appendChild(cell(String(user.created_at || '').slice(0, 10)))
+      tr.appendChild(cell(iconButton('Edit', 'edit', () => openUserDrawer(user)), 'modify'))
+      const del = iconButton('Delete', 'delete', async () => {
+        if (!confirm(`Delete user ${user.username}?`)) return
+        const resp = await fetch(`./api/users/${encodeURIComponent(user.id)}`, {method: 'DELETE'})
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}))
+          alert(err.error || `Failed to delete user (${resp.status})`)
+          return
+        }
+        loadUsers()
+        loadTenants()
+      })
+      del.disabled = isSelf // the server refuses this too
+      tr.appendChild(cell(del, 'delete'))
+      return tr
+    }
+
+    function updateUserTenantField() {
+      userTenantGroup.hidden = userIsAdmin.checked
+      userTenant.required = !userIsAdmin.checked
+    }
+
+    function openUserDrawer(user) {
+      userForm.reset()
+      userError.hidden = true
+      userId.value = user?.id ?? ''
+      userForm.classList.toggle('editing', !!user)
+      userUsername.value = user?.username || ''
+      userUsername.disabled = !!user // usernames can't be changed
+      userPassword.required = !user // when editing, empty keeps the current password
+      userIsAdmin.checked = !!user?.is_admin
+      // you can't take away your own administrator rights (the server refuses this too)
+      userIsAdmin.disabled = !!user && user.username === currentUser?.username
+      userTenant.value = user?.tenant_username || ''
+      updateUserTenantField()
+      userForm.classList.add('shown')
+      overlay.classList.add('active')
+      ;(user ? userPassword : userUsername).focus()
+    }
+
+    function closeUserDrawer() {
+      userForm.classList.remove('shown', 'editing')
+      overlay.classList.remove('active')
+      userForm.reset()
+    }
+
+    document.getElementById('add-user-btn').onclick = () => openUserDrawer(null)
+    userForm.querySelector('.close-drawer').onclick = closeUserDrawer
+    userForm.querySelector('.cancel-drawer').onclick = closeUserDrawer
+    userIsAdmin.onchange = updateUserTenantField
+
+    userForm.onsubmit = async function (e) {
+      e.preventDefault()
+      userError.hidden = true
+      const editing = !!userId.value
+      const body = {
+        is_admin: userIsAdmin.checked,
+        tenant_username: userIsAdmin.checked ? null : userTenant.value.trim(),
+      }
+      if (userPassword.value) body.password = userPassword.value
+      if (!editing) body.username = userUsername.value.trim()
+      const resp = await fetch(editing ? `./api/users/${encodeURIComponent(userId.value)}` : './api/users', {
+        method: editing ? 'PATCH' : 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body),
+      })
+      if (resp.ok) {
+        closeUserDrawer()
+        loadUsers()
+        loadTenants()
+      } else {
+        const err = await resp.json().catch(() => ({}))
+        userError.textContent = err.error || `Failed to save user (${resp.status})`
+        userError.hidden = false
+      }
     }
 
     checkAuth()
