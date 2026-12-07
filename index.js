@@ -284,6 +284,8 @@ app.post('/api/subordinates', async (req, res) => {
     if (!name) {
       return res.status(400).json({error: 'metadata.federation_entity.display_name is required'})
     }
+    const keyError = jwksError(json.jwks)
+    if (keyError) return res.status(400).json({error: keyError})
 
     // Re-adding an identifier wipes its account's metadata and hints, so only its owner may do it
     const existingSub = await findSubordinateByIdentifier(identifier)
@@ -316,10 +318,8 @@ app.post('/api/subordinates', async (req, res) => {
       results['New account'] = acc
     }
 
-    if (!json.jwks || json.jwks.length === 0) {
-      const key = await oidf.createKey(randomUUID(), 'ES256', acc.username)
-      results['New key'] = key
-      json.jwks = [key]
+    if (!json.jwks?.length) {
+      json.jwks = await registryKeys(acc.username, results)
     }
 
     const hint = await oidf.addAuthorityHint(publicUrl, acc.username)
@@ -360,6 +360,8 @@ app.put('/api/subordinates/:id', async (req, res) => {
     if (!isHttpsUrl(json.identifier)) {
       return res.status(400).json({error: 'identifier must be an https URL'})
     }
+    const keyError = jwksError(json.jwks)
+    if (keyError) return res.status(400).json({error: keyError})
     if (json.identifier !== existing.identifier && !req.session.isAdmin) {
       // Changing the identifier must not let a tenant user take over another entity's account
       const other = await findSubordinateByIdentifier(json.identifier)
@@ -401,22 +403,11 @@ app.put('/api/subordinates/:id', async (req, res) => {
     // }
     results['Deleted entity metadata'] = await deleteMetadata(oidf, acc.username, subId)
     // results['Deleted subordinate JWKS'] = await oidf.deleteSubordinateJWKS(subId)
+    // Same rule as POST: publish the submitted keys (for a self-hosted entity, the jwks of its
+    // Entity Configuration); only an entity without keys gets the registry-hosted ones.
+    const keys = json.jwks?.length ? json.jwks : await registryKeys(acc.username, results)
     results['Deleted subordinate JWKS'] = await deleteSubordinateKeySets(oidf, subId)
-/*
-    if (json.jwks) {
-      results[`Existing key sets:`] = await addSubordinateJWKS(oidf, subId, json.jwks)
-    }
-*/
-    const subKeys = await oidf.getKeys(acc.username)
-    // console.log(subKeys)
-    if (subKeys && subKeys.length && subKeys.length > 0) {
-      results[`Existing keys added to subordinate JWKS:`] = await addSubordinateJWKS(oidf, subId, subKeys)
-    }
-    else {
-      const key = await oidf.createKey(randomUUID(), 'ES256', acc.username)
-      results['New key'] = key
-      results[`New key added to key sets:`] = await addSubordinateJWKS(oidf, subId, [key])
-    }
+    results['Subordinate key sets'] = await addSubordinateJWKS(oidf, subId, keys)
 
     if (json.roles) {
       results['Added roles'] = await addRoles(oidf, subId, json.roles)
@@ -546,11 +537,44 @@ async function getAccountByIdentifier(oidf, identifier) {
   return null
 }
 
+// Keys the registry holds for an account it publishes the Entity Configuration for;
+// creates one if there are none yet.
+async function registryKeys(username, results) {
+  const keys = await oidf.getKeys(username)
+  if (keys?.length) return keys
+  const key = await oidf.createKey(randomUUID(), 'ES256', username)
+  results['New key'] = key
+  return [key]
+}
+
+const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k']
+
+// Returns an error message, or null if jwks is absent or a list of public JWKs.
+function jwksError(jwks) {
+  if (jwks === undefined || jwks === null) return null
+  if (!Array.isArray(jwks)) return 'jwks must be an array of JWKs'
+  for (const key of jwks) {
+    if (typeof key !== 'object' || key === null || typeof key.kty !== 'string') {
+      return 'every key in jwks must be a JWK with a kty'
+    }
+    if (PRIVATE_JWK_MEMBERS.some(m => m in key)) {
+      return `key ${key.kid || ''} contains private key material; only public keys may be published`
+    }
+  }
+  return null
+}
+
+function defaultAlg(key) {
+  if (key.kty === 'RSA') return 'RS256'
+  if (key.kty === 'OKP') return 'EdDSA'
+  return {'P-384': 'ES384', 'P-521': 'ES512'}[key.crv] || 'ES256'
+}
+
 async function addSubordinateJWKS(oidf, subId, jwks) {
   const results = {}
   for (const key of jwks) {
-    // hack to make the federation server accept the key
-    key.alg = key.alg || 'ES256'
+    // the federation server requires alg on every key
+    key.alg = key.alg || defaultAlg(key)
     // console.log('Adding key to subordinate JWKS', subId, JSON.stringify(key, null, 1))
     const jwks = await oidf.addSubordinateJWKS(subId, key)
     results[`New subordinate JWKS:`] = jwks

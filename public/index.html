@@ -340,7 +340,8 @@
         const confResp = await fetch(confUrl, {headers: {Accept: 'application/json'}})
         if (confResp.ok) {
           const data = parseJwt(await confResp.text())
-          if (data.jwks) updateJWKS(data.jwks.keys)
+          // The Subordinate Statement's jwks must be the entity's Federation Entity Keys
+          if (data.jwks) setJWKS(data.jwks.keys)
           if (data.metadata) {
             for (const key in data.metadata) setMetadata(key, data.metadata[key])
             const fedEntity = data.metadata.federation_entity
@@ -371,15 +372,9 @@
           const url = `./api/getmetadata/${encodeURIComponent(metadataMap[this.value])}/${encodeURIComponent(this.form.identifier.value)}`
           const resp = await fetch(url)
           if (resp.ok) {
-            const json = await resp.json()
-            setMetadata(this.value, json)
-            if (json.jwks_uri) {
-              const jwksResp = await fetch(`./api/proxy/${encodeURIComponent(json.jwks_uri)}`, {headers: {Accept: 'application/json'}})
-              if (jwksResp.ok) {
-                const jwksJson = await jwksResp.json()
-                updateJWKS(jwksJson.keys)
-              }
-            }
+            // Only the metadata: keys at its jwks_uri are protocol keys, not Federation Entity Keys,
+            // and must not end up in the Subordinate Statement's jwks.
+            setMetadata(this.value, await resp.json())
           }
         } else {
           deleteMetadata(this.value)
@@ -420,14 +415,8 @@
       }
     }
 
-    function updateJWKS(jwks) {
-      const keys = JSON.parse(jwksInput.value) || []
-      for (const key of jwks) {
-        const existingKey = keys.findIndex((elem) => elem.kid === key.kid)
-        if (existingKey >= 0) keys[existingKey] = key
-        else keys.push(key)
-      }
-      jwksInput.value = JSON.stringify(keys, null, 2) + '\n'
+    function setJWKS(keys) {
+      jwksInput.value = JSON.stringify(keys || [], null, 2) + '\n'
     }
 
     function parseJwt(token) {
@@ -597,7 +586,7 @@
                 }
                 delete subordinate.metadata.roles
               }
-              updateJWKS(subordinate.jwks)
+              setJWKS(subordinate.jwks)
               addForm.metadata.value = JSON.stringify(subordinate.metadata, null, 2) + '\n'
             }
             mod.appendChild(ea)
