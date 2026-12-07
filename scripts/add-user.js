@@ -17,7 +17,7 @@ values.tenant = values.tenant?.trim()
 
 if (!values.username || !values.password) {
   console.error('Usage: node scripts/add-user.js --username <u> --password <p> [--tenant <tenant-username>] [--admin]')
-  console.error('  Use GET /api/tenants to find tenant usernames.')
+  console.error('  Use GET /api/accounts (as an admin) to find account usernames; GET /api/tenants lists those already in use as tenants.')
   console.error('  --admin grants super-admin access (all tenants); --tenant is not required for admins.')
   process.exit(1)
 }

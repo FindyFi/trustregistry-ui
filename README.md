@@ -63,8 +63,10 @@ node scripts/add-user.js --username admin --password <password> --admin
 To add a tenant user, first find the tenant's account username from the running server:
 
 ```bash
-curl http://localhost:3000/api/tenants   # requires a valid session; use after login
+curl http://localhost:3000/api/accounts   # requires an admin session; use after login
 ```
+
+`/api/accounts` lists every account in the registry. `/api/tenants` (and the Tenant dropdown) lists only the tenants in use: usernames assigned to a user or to a subordinate.
 
 Then create the user:
 

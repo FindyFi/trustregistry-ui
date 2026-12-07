@@ -224,15 +224,24 @@ app.get('/api/accounts', requireAdmin, async (req, res) => {
   }
 })
 
+// Only accounts actually used as tenants: assigned to a user or to a subordinate in the tenant map.
+// Most registry accounts are not tenants (subordinates' own accounts, configurations the registry
+// publishes for other entities); /api/accounts lists them all.
 app.get('/api/tenants', requireAdmin, async (req, res) => {
   try {
+    const tenantMap = await readTenantMap()
+    const userTenants = await db('users').whereNotNull('tenant_username').distinct().pluck('tenant_username')
+    const tenantNames = [...new Set([...Object.values(tenantMap), ...userTenants])]
     const accounts = await oidf.accounts()
-    for (const acc of accounts) {
-      const metadata = await oidf.getMetadata(acc.username)
+    const tenants = await Promise.all(tenantNames.map(async username => {
+      const acc = accounts.find(a => a.username === username)
+      // a tenant name with no registry account still filters subordinates, so keep it listed
+      if (!acc) return {username, name: username, identifier: null}
+      const metadata = await oidf.getMetadata(acc.username === 'root' ? null : acc.username)
       const fedEntity = metadata.find(m => m.key === 'federation_entity')
-      acc.name = fedEntity?.metadata?.display_name || fedEntity?.metadata?.organization_name || fedEntity?.identifier
-    }
-    res.json(accounts)
+      return {...acc, name: fedEntity?.metadata?.display_name || fedEntity?.metadata?.organization_name || acc.identifier}
+    }))
+    res.json(tenants)
   } catch (e) {
     console.error(e)
     res.status(500).json(e)
