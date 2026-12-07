@@ -40,6 +40,7 @@ await oidf.authenticate(authUrl, clientId, clientSecret)
 await initDb()
 
 const app = express();
+app.disable('x-powered-by') // don't advertise the framework in every response
 app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY))
 app.use(express.json())
 app.use(express.static('public'))
