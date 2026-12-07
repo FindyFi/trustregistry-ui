@@ -442,6 +442,12 @@ td.modify, td.delete { text-align: center; white-space: nowrap; width: 5rem; }
   padding: 0.75rem 1.5rem 0;
 }
 
+/* Add/edit drawer labels: translated copies keep these classes, so this works in every language */
+#add:not(.editing) .when-editing,
+#add.editing .when-adding {
+  display: none;
+}
+
 .spinner {
   display: inline-block;
   width: 0.9375rem;

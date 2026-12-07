@@ -19,7 +19,12 @@
   <meta property="og:title" content="Findynet Trust Registry Admin">
   <meta property="og:type" content="website">
   <!-- meta property="og:url" content="" -->
-  <script src="https://unpkg.com/translate-element/translate-element.js" defer></script>
+  <!-- pinned version + Subresource Integrity: the browser refuses the file if unpkg serves anything else.
+       To upgrade: change the version, then
+       curl -s https://unpkg.com/translate-element@VERSION/translate-element.js | openssl dgst -sha384 -binary | openssl base64 -A -->
+  <script src="https://unpkg.com/translate-element@4.0.0/translate-element.js"
+    integrity="sha384-QkT2WqGU+lQnEpOGSs8czF0E5f3tuoWok7WOTJ6NbHOGkArbKeO5lkmvC0TIKCd3"
+    crossorigin="anonymous" defer></script>
  </head>
  <body>
 
@@ -96,7 +101,12 @@
   <form id="add">
    <input type="hidden" id="id">
    <div class="drawer-header">
-    <h2 id="drawer-title" lang="en">Add subordinate</h2>
+    <!-- both labels are always in the DOM (so translate-element translates both);
+         the form's .editing class picks which one shows -->
+    <h2 id="drawer-title">
+     <span lang="en" class="when-adding">Add subordinate</span>
+     <span lang="en" class="when-editing">Edit subordinate</span>
+    </h2>
     <button type="button" id="close-drawer" aria-label="Close">&#x2715;</button>
    </div>
    <div class="drawer-body">
@@ -188,7 +198,8 @@
    <div class="drawer-footer">
     <button type="submit" id="submit" class="btn btn-primary">
      <span class="spinner" id="submit-spinner" hidden></span>
-     <span lang="en">Add</span>
+     <span lang="en" class="when-adding">Add</span>
+     <span lang="en" class="when-editing">Save</span>
     </button>
     <button type="button" id="cancel" class="btn btn-outline"><span lang="en">Cancel</span></button>
    </div>
@@ -284,7 +295,6 @@
     const addForm = document.getElementById('add')
     const addBtn = document.getElementById('add-btn')
     const overlay = document.getElementById('drawer-overlay')
-    const drawerTitle = document.getElementById('drawer-title')
     const closeDrawerBtn = document.getElementById('close-drawer')
     const identifier = document.getElementById('identifier')
     const hiddenId = document.getElementById('id')
@@ -308,19 +318,16 @@
        //  alert('Please select a tenant before adding a subordinate.')
        // return
       }
-      drawerTitle.textContent = 'Add subordinate'
       addForm.classList.add('shown')
       overlay.classList.add('active')
       addError.hidden = true
     }
 
     function closeDrawer() {
-      addForm.classList.remove('shown')
+      addForm.classList.remove('shown', 'editing')
       overlay.classList.remove('active')
       hiddenId.value = ''
       isEditing = false
-      submitBtn.textContent = 'Add'
-      drawerTitle.textContent = 'Add subordinate'
       identifier.disabled = false
       addForm.reset()
       updateFederationEntity()
@@ -383,17 +390,23 @@
     }
 
     function updateFederationEntity() {
-      setMetadata('federation_entity', {
+      const commaList = value => value.split(',').map(item => item.trim()).filter(Boolean)
+      const entity = {
         display_name: displayName.value.trim(),
         description: description.value.trim(),
         logo_uri: logo.value.trim(),
         organization_name: orgName.value.trim(),
         organization_uri: orgUri.value.trim(),
         information_uri: infoUri.value.trim(),
-        keywords: keywords.value.split(',').map(s => s.trim()).filter(Boolean),
-        contacts: contact.value.split(',').map(s => s.trim()).filter(Boolean),
+        keywords: commaList(keywords.value),
+        contacts: commaList(contact.value),
         policy_uri: policy.value.trim()
-      })
+      }
+      // blank fields are left out rather than published as "" or [""]
+      for (const key in entity) {
+        if (entity[key] === '' || (Array.isArray(entity[key]) && entity[key].length === 0)) delete entity[key]
+      }
+      setMetadata('federation_entity', entity)
     }
 
     function setMetadata(key, value) {
@@ -485,141 +498,149 @@
 
     const list = document.getElementById('list')
 
-    function getList() {
+    // Each call gets a number; a load that a newer one has overtaken (e.g. quick
+    // tenant switching) discards its results instead of adding rows to the table.
+    let listRequest = 0
+
+    async function getList() {
+      const request = ++listRequest
       const subordinatesUrl = selectedTenant
         ? `./api/subordinates?tenant=${encodeURIComponent(selectedTenant)}`
         : './api/subordinates'
-      fetch(subordinatesUrl)
-        .then(resp => { if (resp.status === 401) { showLogin(); return null } return resp.json() })
-        .then(async json => {
-          if (!json) return
-          list.innerHTML = ''
-          let counter = 0
-          for (const subordinate of json) {
-            const tr = document.createElement('tr')
-            let meta = {}
-            const stmtUrl = `./api/subordinates/${encodeURIComponent(subordinate.id)}`
-            const resp = await fetch(stmtUrl)
-            if (resp.ok) meta = await resp.json()
+      let subordinates
+      try {
+        const resp = await fetch(subordinatesUrl)
+        if (resp.status === 401) { showLogin(); return }
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+        subordinates = await resp.json()
+      } catch (e) {
+        console.error('Failed to load subordinates', e)
+        return
+      }
+      // fetch the statements in parallel rather than one row at a time
+      const statements = await Promise.all(subordinates.map(sub =>
+        fetch(`./api/subordinates/${encodeURIComponent(sub.id)}`)
+          .then(resp => resp.ok ? resp.json() : {})
+          .catch(() => ({}))
+      ))
+      if (request !== listRequest) return
+      list.replaceChildren(...subordinates.map((sub, i) => buildRow(sub, statements[i], i + 1)))
+    }
 
-            const subName = subordinate?.metadata?.federation_entity?.display_name || subordinate?.metadata?.federation_entity?.organization_name || subordinate.identifier
-            list.appendChild(tr)
+    function buildRow(subordinate, meta, number) {
+      const tr = document.createElement('tr')
+        const subName = subordinate?.metadata?.federation_entity?.display_name || subordinate?.metadata?.federation_entity?.organization_name || subordinate.identifier
+        const id = document.createElement('th')
+        id.setAttribute('role', 'rowheader')
+        id.className = 'id'
+        id.title = subordinate.id
+        id.textContent = number
+        tr.appendChild(id)
 
-            const id = document.createElement('th')
-            id.setAttribute('role', 'rowheader')
-            id.className = 'id'
-            id.title = subordinate.id
-            id.textContent = ++counter
-            tr.appendChild(id)
+        const n = document.createElement('td')
+        n.className = 'name'
+        const a = document.createElement('a')
+        // only link https identifiers: anything else (e.g. javascript:) must not become a link
+        if (/^https:\/\//i.test(subordinate.identifier)) a.href = subordinate.identifier
+        a.textContent = subName
+        n.appendChild(a)
+        tr.appendChild(n)
 
-            const n = document.createElement('td')
-            n.className = 'name'
-            const a = document.createElement('a')
-            // only link https identifiers: anything else (e.g. javascript:) must not become a link
-            if (/^https:\/\//i.test(subordinate.identifier)) a.href = subordinate.identifier
-            a.textContent = subName
-            n.appendChild(a)
-            tr.appendChild(n)
+        const conf = document.createElement('td')
+        conf.className = 'config'
+        const ca = document.createElement('a')
+        ca.href = './api/configuration/' + encodeURIComponent(subordinate.identifier)
+        ca.lang = 'en'
+        ca.textContent = 'get'
+        conf.appendChild(ca)
+        const ta = document.createElement('a')
+        if (/^https:\/\//i.test(subordinate.identifier)) {
+          ta.href = subordinate.identifier.replace(/\/$/, '') + '/.well-known/openid-federation'
+        }
+        ta.lang = 'en'
+        ta.textContent = 'target'
+        conf.appendChild(document.createTextNode(' '))
+        conf.appendChild(ta)
+        tr.appendChild(conf)
 
-            const conf = document.createElement('td')
-            conf.className = 'config'
-            const ca = document.createElement('a')
-            ca.href = './api/configuration/' + encodeURIComponent(subordinate.identifier)
-            ca.lang = 'en'
-            ca.textContent = 'get'
-            conf.appendChild(ca)
-            const ta = document.createElement('a')
-            if (/^https:\/\//i.test(subordinate.identifier)) {
-              ta.href = subordinate.identifier.replace(/\/$/, '') + '/.well-known/openid-federation'
-            }
-            ta.lang = 'en'
-            ta.textContent = 'target'
-            conf.appendChild(document.createTextNode(' '))
-            conf.appendChild(ta)
-            tr.appendChild(conf)
+        const stmt = document.createElement('td')
+        stmt.className = 'statement'
+        if (meta && meta.source_endpoint) {
+          if (!meta.source_endpoint.startsWith('http')) meta.source_endpoint = 'https://' + meta.source_endpoint
+          const ma = document.createElement('a')
+          ma.href = `${meta.source_endpoint}?sub=${encodeURIComponent(subordinate.identifier)}`
+          ma.textContent = 'fetch'
+          ma.lang = 'en'
+          stmt.appendChild(ma)
+        }
+        tr.appendChild(stmt)
 
-            const stmt = document.createElement('td')
-            stmt.className = 'statement'
-            if (meta && meta.source_endpoint) {
-              if (!meta.source_endpoint.startsWith('http')) meta.source_endpoint = 'https://' + meta.source_endpoint
-              const ma = document.createElement('a')
-              ma.href = `${meta.source_endpoint}?sub=${encodeURIComponent(subordinate.identifier)}`
-              ma.textContent = 'fetch'
-              ma.lang = 'en'
-              stmt.appendChild(ma)
-            }
-            tr.appendChild(stmt)
-
-            const mod = document.createElement('td')
-            mod.className = 'modify'
-            const ea = document.createElement('button')
-            ea.type = 'button'
-            const eSpan = document.createElement('span')
-            eSpan.lang = 'en'
-            eSpan.textContent = 'Edit'
-            ea.appendChild(eSpan)
-            ea.className = 'btn-icon edit'
-            ea.onclick = async function (e) {
-              e.preventDefault()
-              isEditing = true
-              addForm.reset()
-              submitBtn.textContent = 'Edit'
-              drawerTitle.textContent = 'Edit subordinate'
-              addForm.classList.add('shown')
-              overlay.classList.add('active')
-              hiddenId.value = subordinate.id
-              identifier.value = subordinate.identifier
-              identifier.disabled = true
-              displayName.value = subordinate?.metadata?.federation_entity?.display_name || ''
-              description.value = subordinate?.metadata?.federation_entity?.description || ''
-              logo.value = subordinate?.metadata?.federation_entity?.logo_uri || ''
-              orgName.value = subordinate?.metadata?.federation_entity?.organization_name || ''
-              orgUri.value = subordinate?.metadata?.federation_entity?.organization_uri || ''
-              infoUri.value = subordinate?.metadata?.federation_entity?.information_uri || ''
-              keywords.value = subordinate?.metadata?.federation_entity?.keywords?.join(', ') || ''
-              contact.value = subordinate?.metadata?.federation_entity?.contacts?.join(', ') || ''
-              policy.value = subordinate?.metadata?.federation_entity?.policy_uri || ''
-              if (subordinate?.metadata?.roles) {
-                for (const roleId in subordinate.metadata.roles) {
-                  const box = document.getElementById(roleId)
-                  if (box) box.checked = true
-                }
-                delete subordinate.metadata.roles
-              }
-              setJWKS(subordinate.jwks)
-              addForm.metadata.value = JSON.stringify(subordinate.metadata, null, 2) + '\n'
-            }
-            mod.appendChild(ea)
-            tr.appendChild(mod)
-
-            const del = document.createElement('td')
-            del.className = 'delete'
-            const da = document.createElement('button')
-            da.type = 'button'
-            const daSpan = document.createElement('span')
-            daSpan.lang = 'en'
-            daSpan.textContent = 'Delete'
-            da.appendChild(daSpan)
-            da.className = 'btn-icon delete'
-            da.onclick = function (e) {
-              e.preventDefault()
-              if (!confirm(`Delete subordinate ${subordinate.id}?`)) return
-              fetch(`./api/subordinates/${encodeURIComponent(subordinate.id)}`, {method: 'DELETE'})
-                .then(async resp => {
-                  const body = await resp.json().catch(() => ({}))
-                  if (!resp.ok) {
-                    alert(body.error || `Failed to delete subordinate (${resp.status})`)
-                    return
-                  }
-                  console.log(body)
-                  list.removeChild(tr)
-                  if (currentUser?.isAdmin) loadTenants()
-                })
-            }
-            del.appendChild(da)
-            tr.appendChild(del)
+        const mod = document.createElement('td')
+        mod.className = 'modify'
+        const ea = document.createElement('button')
+        ea.type = 'button'
+        const eSpan = document.createElement('span')
+        eSpan.lang = 'en'
+        eSpan.textContent = 'Edit'
+        ea.appendChild(eSpan)
+        ea.className = 'btn-icon edit'
+        ea.onclick = async function (e) {
+          e.preventDefault()
+          isEditing = true
+          addForm.reset()
+          addForm.classList.add('shown', 'editing')
+          overlay.classList.add('active')
+          hiddenId.value = subordinate.id
+          identifier.value = subordinate.identifier
+          identifier.disabled = true
+          displayName.value = subordinate?.metadata?.federation_entity?.display_name || ''
+          description.value = subordinate?.metadata?.federation_entity?.description || ''
+          logo.value = subordinate?.metadata?.federation_entity?.logo_uri || ''
+          orgName.value = subordinate?.metadata?.federation_entity?.organization_name || ''
+          orgUri.value = subordinate?.metadata?.federation_entity?.organization_uri || ''
+          infoUri.value = subordinate?.metadata?.federation_entity?.information_uri || ''
+          keywords.value = subordinate?.metadata?.federation_entity?.keywords?.join(', ') || ''
+          contact.value = subordinate?.metadata?.federation_entity?.contacts?.join(', ') || ''
+          policy.value = subordinate?.metadata?.federation_entity?.policy_uri || ''
+          // copy, don't delete: the row's data must survive the drawer being reopened
+          const {roles, ...metadata} = subordinate.metadata || {}
+          for (const roleId in roles || {}) {
+            const box = document.getElementById(roleId)
+            if (box) box.checked = true
           }
-        })
+          setJWKS(subordinate.jwks)
+          addForm.metadata.value = JSON.stringify(metadata, null, 2) + '\n'
+        }
+        mod.appendChild(ea)
+        tr.appendChild(mod)
+
+        const del = document.createElement('td')
+        del.className = 'delete'
+        const da = document.createElement('button')
+        da.type = 'button'
+        const daSpan = document.createElement('span')
+        daSpan.lang = 'en'
+        daSpan.textContent = 'Delete'
+        da.appendChild(daSpan)
+        da.className = 'btn-icon delete'
+        da.onclick = function (e) {
+          e.preventDefault()
+          if (!confirm(`Delete subordinate ${subordinate.id}?`)) return
+          fetch(`./api/subordinates/${encodeURIComponent(subordinate.id)}`, {method: 'DELETE'})
+            .then(async resp => {
+              const body = await resp.json().catch(() => ({}))
+              if (!resp.ok) {
+                alert(body.error || `Failed to delete subordinate (${resp.status})`)
+                return
+              }
+              console.log(body)
+              tr.remove()
+              if (currentUser?.isAdmin) loadTenants()
+            })
+        }
+        del.appendChild(da)
+        tr.appendChild(del)
+      return tr
     }
 
     checkAuth()

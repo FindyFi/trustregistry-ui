@@ -2,6 +2,8 @@ import {randomUUID} from 'node:crypto';
 import {readFile, writeFile} from 'node:fs/promises'
 import express from 'express'
 import session from 'express-session'
+import {ConnectSessionKnexStore} from 'connect-session-knex'
+import rateLimit from 'express-rate-limit'
 import bcrypt from 'bcryptjs'
 import { Admin } from '@findyfi/trustregistry-admin'
 import {db, initDb} from './db.js'
@@ -24,23 +26,53 @@ const sessionSecret = process.env.SESSION_SECRET || (() => {
   return randomUUID()
 })()
 
+const sessionMaxAgeHours = Number(process.env.SESSION_MAX_AGE_HOURS) || 8
+
+// Which proxies may set X-Forwarded-For/-Proto. Default: a reverse proxy on the same host (nginx).
+function parseTrustProxy(value = 'loopback') {
+  if (value === 'true' || value === 'false') return value === 'true'
+  if (/^\d+$/.test(value)) return Number(value)
+  return value
+}
+
 const oidf = new Admin(apiUrl)
-const apiKey = await oidf.authenticate(authUrl, clientId, clientSecret)
+await oidf.authenticate(authUrl, clientId, clientSecret)
 await initDb()
 
 const app = express();
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY))
 app.use(express.json())
 app.use(express.static('public'))
 app.use(session({
+  // sessions live in the users database, so they survive restarts and don't grow memory unbounded
+  store: new ConnectSessionKnexStore({knex: db, tableName: 'sessions'}),
   secret: sessionSecret,
   resave: false,
   saveUninitialized: false,
-  cookie: {httpOnly: true, sameSite: 'strict'},
+  rolling: true, // maxAge counts from the last request, i.e. it is an idle timeout
+  cookie: {
+    httpOnly: true,
+    sameSite: 'strict',
+    secure: 'auto', // Secure whenever the request came over https (directly or via a trusted proxy)
+    maxAge: sessionMaxAgeHours * 60 * 60 * 1000,
+  },
 }))
 
 // --- Auth routes (no login required) ---
 
-app.post('/api/auth/login', async (req, res) => {
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  skipSuccessfulRequests: true, // only failed attempts count
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: {error: 'Too many failed login attempts. Try again in 15 minutes.'},
+})
+
+// Compared against when the username does not exist, so that response time doesn't reveal it
+const dummyPasswordHash = bcrypt.hashSync(randomUUID(), 10)
+
+app.post('/api/auth/login', loginLimiter, async (req, res) => {
   const {password} = req.body
   const username = req.body.username?.trim()
   if (!username || !password) {
@@ -48,16 +80,15 @@ app.post('/api/auth/login', async (req, res) => {
   }
   try {
     const user = await db('users').where({username}).first()
-    if (!user || !await bcrypt.compare(password, user.password_hash)) {
+    const passwordOk = await bcrypt.compare(password, user?.password_hash ?? dummyPasswordHash)
+    if (!user || !passwordOk) {
       return res.status(401).json({error: 'Invalid username or password'})
     }
     req.session.regenerate(err => {
       if (err) return res.status(500).json({error: 'Session error'})
       req.session.userId = user.id
-      req.session.username = user.username
-      req.session.tenantUsername = user.tenant_username
-      req.session.isAdmin = user.is_admin
-      res.json({username: user.username, tenantUsername: user.tenant_username, isAdmin: user.is_admin})
+      setSessionUser(req.session, user)
+      res.json(sessionUser(req.session))
     })
   } catch (e) {
     console.error(e)
@@ -66,24 +97,43 @@ app.post('/api/auth/login', async (req, res) => {
 })
 
 app.post('/api/auth/logout', (req, res) => {
-  req.session.destroy(() => res.json({ok: true}))
+  req.session.destroy(() => res.clearCookie('connect.sid').json({ok: true}))
 })
 
-app.get('/api/auth/me', (req, res) => {
+function setSessionUser(sess, user) {
+  sess.username = user.username
+  sess.tenantUsername = user.tenant_username
+  sess.isAdmin = !!user.is_admin
+}
+
+function sessionUser(sess) {
+  return {username: sess.username, tenantUsername: sess.tenantUsername, isAdmin: sess.isAdmin}
+}
+
+// Re-reads the user on every request, so deleting a user or changing their role or
+// tenant takes effect immediately instead of when their session expires.
+async function requireUser(req, res, next) {
   if (!req.session?.userId) return res.status(401).json({error: 'Unauthorized'})
-  res.json({
-    username: req.session.username,
-    tenantUsername: req.session.tenantUsername,
-    isAdmin: req.session.isAdmin,
-  })
+  try {
+    const user = await db('users').where({id: req.session.userId}).first()
+    if (!user) {
+      return req.session.destroy(() => res.status(401).json({error: 'Unauthorized'}))
+    }
+    setSessionUser(req.session, user)
+    next()
+  } catch (e) {
+    console.error(e)
+    res.status(500).json({error: 'Internal server error'})
+  }
+}
+
+app.get('/api/auth/me', requireUser, (req, res) => {
+  res.json(sessionUser(req.session))
 })
 
 // --- Auth middleware — all routes below require a valid session ---
 
-app.use((req, res, next) => {
-  if (!req.session?.userId) return res.status(401).json({error: 'Unauthorized'})
-  next()
-})
+app.use(requireUser)
 
 function requireAdmin(req, res, next) {
   if (!req.session.isAdmin) return res.status(403).json({error: 'Forbidden'})
@@ -286,6 +336,7 @@ app.post('/api/subordinates', async (req, res) => {
     }
     const keyError = jwksError(json.jwks)
     if (keyError) return res.status(400).json({error: keyError})
+    compactFederationEntity(json.metadata)
 
     // Re-adding an identifier wipes its account's metadata and hints, so only its owner may do it
     const existingSub = await findSubordinateByIdentifier(identifier)
@@ -362,6 +413,7 @@ app.put('/api/subordinates/:id', async (req, res) => {
     }
     const keyError = jwksError(json.jwks)
     if (keyError) return res.status(400).json({error: keyError})
+    compactFederationEntity(json.metadata)
     if (json.identifier !== existing.identifier && !req.session.isAdmin) {
       // Changing the identifier must not let a tenant user take over another entity's account
       const other = await findSubordinateByIdentifier(json.identifier)
@@ -548,6 +600,20 @@ async function registryKeys(username, results) {
 }
 
 const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'oth', 'k']
+
+// Drops empty strings and empty lists from federation_entity, so that e.g. logo_uri: ""
+// or keywords: [""] from blank form fields are never published.
+function compactFederationEntity(metadata) {
+  const entity = metadata?.federation_entity
+  if (!entity || typeof entity !== 'object') return
+  for (const [key, value] of Object.entries(entity)) {
+    // whitespace-only counts as blank: addMetadata trims strings before publishing
+    const blank = v => v === null || (typeof v === 'string' && v.trim() === '')
+    const compacted = Array.isArray(value) ? value.filter(v => !blank(v)) : value
+    if (blank(compacted) || (Array.isArray(compacted) && !compacted.length)) delete entity[key]
+    else entity[key] = compacted
+  }
+}
 
 // Returns an error message, or null if jwks is absent or a list of public JWKs.
 function jwksError(jwks) {

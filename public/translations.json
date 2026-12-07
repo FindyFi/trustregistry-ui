@@ -29,6 +29,12 @@
     "Add subordinate": {
         "fi": "Lisää jäsen"
     },
+    "Edit subordinate": {
+        "fi": "Muokkaa jäsentä"
+    },
+    "Save": {
+        "fi": "Tallenna"
+    },
     "From OID4VC": {
         "fi": "OID4VC:stä"
     },

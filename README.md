@@ -34,17 +34,23 @@ Auth Server (AUTH_URL)
 | `AUTH_URL` | Yes | OAuth 2.0 token endpoint for API authentication |
 | `CLIENT_ID` | Yes | OAuth client ID (stored in 1Password) |
 | `CLIENT_SECRET` | Yes | OAuth client secret (stored in 1Password) |
-| `SESSION_SECRET` | Recommended | Secret for signing session cookies; random per-startup if not set |
+| `SESSION_SECRET` | Recommended | Secret for signing session cookies; random per-startup if not set, which logs everyone out on every restart |
+| `SESSION_MAX_AGE_HOURS` | No | Idle time after which a login expires; defaults to `8` |
+| `TRUST_PROXY` | No | Which reverse proxies may set `X-Forwarded-For`/`X-Forwarded-Proto` ([Express `trust proxy`](https://expressjs.com/en/guide/behind-proxies.html)); defaults to `loopback`, i.e. nginx on the same host |
 | `DB_TYPE` | No | Set to `postgres` to use PostgreSQL; defaults to SQLite |
 | `DATABASE_URL` | If Postgres | PostgreSQL connection string |
-| `DB_PATH` | No | SQLite file path; defaults to `./users.db` |
+| `DB_PATH` | No | SQLite file path; defaults to `./users.db`. Holds users and login sessions |
 | `PORT` | No | HTTP port; defaults to `3000` |
 
 ## Installation
 
 ```bash
-npm install
+npm ci
 ```
+
+`npm ci` installs exactly the versions in `package-lock.json`. To upgrade a dependency, run `npm install <package>@<version>` locally and commit the updated `package-lock.json`.
+
+`better-sqlite3` builds a native module in an install script. npm 11 skips install scripts unless they are approved, so `package.json` approves it in `allowScripts` for the locked version. After upgrading `better-sqlite3`, run `npm install-scripts approve better-sqlite3` and commit the change.
 
 ### First-time setup
 
@@ -110,6 +116,7 @@ server {
     location / {
         proxy_set_header Host \$host;
         proxy_set_header X-Forwarded-For \$remote_addr;
+        proxy_set_header X-Forwarded-Proto \$scheme;
         proxy_pass http://localhost:${NODE_PORT};
         proxy_ssl_server_name on;
     }
@@ -127,11 +134,11 @@ ssh $ADMIN_USERNAME@$VM_IP "sudo certbot run -m "admin@findy.fi" -d $HOSTNAME"
 ssh $ADMIN_USERNAME@$HOSTNAME "mkdir -p github && cd github && git clone 'https://github.com/FindyFi/trustregistry-ui.git'"
 
 scp env.sh ${ADMIN_USERNAME}@${HOSTNAME}:github/trustregistry-ui
-ssh $ADMIN_USERNAME@$HOSTNAME "cd github/trustregistry-ui && npm install && source env.sh && pm2 start --name ${HOSTNAME} index.js && pm2 save"
+ssh $ADMIN_USERNAME@$HOSTNAME "cd github/trustregistry-ui && npm ci && source env.sh && pm2 start --name ${HOSTNAME} index.js && pm2 save"
 
 ssh $ADMIN_USERNAME@$HOSTNAME "pm2 logs"
 
-ssh $ADMIN_USERNAME@$HOSTNAME "cd github/trustregistry-ui && git stash && git pull && source env.sh && npm update && pm2 restart 0 --update-env"
+ssh $ADMIN_USERNAME@$HOSTNAME "cd github/trustregistry-ui && git stash && git pull && source env.sh && npm ci && pm2 restart 0 --update-env"
 ```
 
 ## Updating a running deployment
@@ -161,6 +168,10 @@ Update service:
 cd ~/github/trustregistry-ui
 git stash
 git pull
-npm update
+npm ci
 pm2 restart 2 --update-env
 ```
+
+If `git pull` refuses because an untracked `package-lock.json` would be overwritten (deployments made before the lockfile was committed), run `rm package-lock.json` and pull again.
+
+The session cookie gets the `Secure` flag only when nginx passes `X-Forwarded-Proto` (see the nginx configuration above). On an older deployment, add `proxy_set_header X-Forwarded-Proto $scheme;` to the `location /` block in `/etc/nginx/conf.d/<hostname>.conf` and run `sudo systemctl reload nginx`.
