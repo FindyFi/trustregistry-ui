@@ -136,6 +136,12 @@ app.get('/api/auth/me', requireUser, (req, res) => {
 
 app.use(requireUser)
 
+// Logs the error and tells the client what failed, instead of an empty {} (an Error serializes to {})
+function serverError(res, e) {
+  console.error(e)
+  res.status(500).json({error: e?.message || 'Internal server error'})
+}
+
 function requireAdmin(req, res, next) {
   if (!req.session.isAdmin) return res.status(403).json({error: 'Forbidden'})
   next()
@@ -267,8 +273,7 @@ app.get('/api/accounts', requireAdmin, async (req, res) => {
     const accs = await oidf.accounts()
     res.json(accs)
   } catch (e) {
-    console.error(e)
-    res.status(500).json(e)
+    serverError(res, e)
   }
 })
 
@@ -291,8 +296,7 @@ app.get('/api/tenants', requireAdmin, async (req, res) => {
     }))
     res.json(tenants)
   } catch (e) {
-    console.error(e)
-    res.status(500).json(e)
+    serverError(res, e)
   }
 })
 
@@ -333,8 +337,7 @@ app.get('/api/configuration/:id', async (req, res) => {
     res.header('Content-Type', 'application/entity-statement+jwt')
     res.send(result)
   } catch (e) {
-    console.error(e)
-    res.status(500).json(e)
+    serverError(res, e)
   }
 })
 
@@ -362,8 +365,7 @@ app.get('/api/subordinates', async (req, res) => {
     }
     res.json(results)
   } catch (e) {
-    console.error(e)
-    res.status(500).json(e)
+    serverError(res, e)
   }
 })
 
@@ -372,8 +374,7 @@ app.get('/api/subordinates/:id', async (req, res) => {
     if (!await canAccessSubordinate(req, req.params.id)) return res.status(403).json({error: 'Forbidden'})
     res.json(await oidf.getSubordinateStatement(req.params.id))
   } catch (e) {
-    console.error(e)
-    res.status(500).json(e)
+    serverError(res, e)
   }
 })
 
@@ -395,14 +396,17 @@ app.post('/api/subordinates', async (req, res) => {
     if (keyError) return res.status(400).json({error: keyError})
     compactFederationEntity(json.metadata)
 
-    // Re-adding an identifier wipes its account's metadata and hints, so only its owner may do it
+    // An existing subordinate is changed with PUT (the edit form), never added again: adding it again
+    // would delete its account's metadata and authority hints before the registry refuses the duplicate.
     const existingSub = await findSubordinateByIdentifier(identifier)
-    if (existingSub && !await canAccessSubordinate(req, existingSub.id)) {
-      return res.status(403).json({error: 'Forbidden'})
+    if (existingSub) {
+      if (!await canAccessSubordinate(req, existingSub.id)) return res.status(403).json({error: 'Forbidden'})
+      const where = req.session.isAdmin ? ', for example to move it to another tenant' : ''
+      return res.status(409).json({error: `${identifier} is already a subordinate. Use Edit to change it${where}.`})
     }
 
     let acc = await getAccountByIdentifier(oidf, identifier)
-    if (acc && !existingSub && !req.session.isAdmin && await isTenantAccount(acc.username)) {
+    if (acc && !req.session.isAdmin && await isTenantAccount(acc.username)) {
       return res.status(403).json({error: 'Forbidden'})
     }
 /*
@@ -450,8 +454,7 @@ app.post('/api/subordinates', async (req, res) => {
     results['Published subordinate metadata'] = await oidf.publishSubordinateStatement(sub.id)
     res.json(results)
   } catch (e) {
-    console.error(e)
-    res.status(500).json(e)
+    serverError(res, e)
   }
 })
 
@@ -535,8 +538,7 @@ app.put('/api/subordinates/:id', async (req, res) => {
     results['Published subordinate metadata'] = await oidf.publishSubordinateStatement(subId)
     res.json(results)
   } catch (e) {
-    console.error(e)
-    res.status(500).json(e)
+    serverError(res, e)
   }
 })
 
@@ -566,8 +568,7 @@ app.delete('/api/subordinates/:id', async (req, res) => {
     await writeTenantMap(tenantMap)
     res.json(results)
   } catch (e) {
-    console.error(e)
-    res.status(500).json(e)
+    serverError(res, e)
   }
 })
 
@@ -631,8 +632,7 @@ app.get('/api/getMetadata/:metadataKey/:identifier', async (req, res) => {
     res.status(404).json({error: `Could not get ${actorMetadata}`})
   } catch (e) {
     if (e instanceof UnsafeUrlError) return res.status(400).json({error: e.message})
-    console.error(e)
-    res.status(500).json(e)
+    serverError(res, e)
   }
 })
 
