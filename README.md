@@ -171,7 +171,7 @@ cd ~/github/trustregistry-ui
 git stash
 git pull
 npm ci
-pm2 restart 2 --update-env
+pm2 restart ${HOSTNAME} --update-env
 ```
 
 If `git pull` refuses because an untracked `package-lock.json` would be overwritten (deployments made before the lockfile was committed), run `rm package-lock.json` and pull again.
