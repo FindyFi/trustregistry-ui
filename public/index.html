@@ -48,6 +48,10 @@
     <h1 lang="en">Trust Registry Admin</h1>
    </div>
    <div class="header-right">
+    <nav class="page-nav" id="page-nav" hidden>
+     <a href="./" aria-current="page" lang="en">Subordinates</a>
+     <a href="./trust-marks.html" lang="en">Trust marks</a>
+    </nav>
     <div id="tenant-area" hidden>
      <label for="tenant-select"><span lang="en">Tenant:</span></label>
      <select id="tenant-select">
@@ -230,6 +234,7 @@
       document.getElementById('login-screen').hidden = false
       document.getElementById('user-info').hidden = true
       document.getElementById('tenant-area').hidden = true
+      document.getElementById('page-nav').hidden = true
       document.getElementById('login-username').focus()
     }
 
@@ -240,6 +245,7 @@
       document.getElementById('logged-in-as').textContent = user.username
       if (user.isAdmin) {
         document.getElementById('tenant-area').hidden = false
+        document.getElementById('page-nav').hidden = false
         loadTenants()
       } else {
         selectedTenant = user.tenantUsername

@@ -157,5 +157,74 @@
     },
     "❌": {
         "fi": "❌"
+    },
+    "Trust marks": {
+        "fi": "Luottamusmerkit"
+    },
+    "Trust mark types": {
+        "fi": "Luottamusmerkkien tyypit"
+    },
+    "The Trust Anchor issues every type listed here. Its Entity Configuration names it as the issuer of each type in trust_mark_issuers.": {
+        "fi": "Luottamusankkuri myöntää kaikki tässä luetellut tyypit. Sen Entity Configuration nimeää sen kunkin tyypin myöntäjäksi kentässä trust_mark_issuers."
+    },
+    "Type": {
+        "fi": "Tyyppi"
+    },
+    "Issuers": {
+        "fi": "Myöntäjät"
+    },
+    "Lifetime": {
+        "fi": "Voimassaolo"
+    },
+    "Add a type": {
+        "fi": "Lisää tyyppi"
+    },
+    "Type identifier (URL)": {
+        "fi": "Tyypin tunniste (URL)"
+    },
+    "Reference (URL of the rule)": {
+        "fi": "Viite (säännön URL)"
+    },
+    "Default lifetime (days)": {
+        "fi": "Oletusvoimassaolo (päivää)"
+    },
+    "Add type": {
+        "fi": "Lisää tyyppi"
+    },
+    "Issue a trust mark": {
+        "fi": "Myönnä luottamusmerkki"
+    },
+    "Subject": {
+        "fi": "Kohde"
+    },
+    "Valid for (days)": {
+        "fi": "Voimassa (päivää)"
+    },
+    "Issue": {
+        "fi": "Myönnä"
+    },
+    "Issued": {
+        "fi": "Myönnetty"
+    },
+    "Trust mark (JWT)": {
+        "fi": "Luottamusmerkki (JWT)"
+    },
+    "Copy": {
+        "fi": "Kopioi"
+    },
+    "Issued trust marks": {
+        "fi": "Myönnetyt luottamusmerkit"
+    },
+    "Expires": {
+        "fi": "Vanhenee"
+    },
+    "Revoke": {
+        "fi": "Peru"
+    },
+    "Reference": {
+        "fi": "Viite"
+    },
+    "Status": {
+        "fi": "Tila"
     }
 }

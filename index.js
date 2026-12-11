@@ -5,6 +5,7 @@ import session from 'express-session'
 import bcrypt from 'bcryptjs'
 import { Admin } from '@findyfi/trustregistry-admin'
 import {db, initDb} from './db.js'
+import {trustMarkRoutes} from './trust-marks.js'
 
 const apiUrl = process.env.API_URL
 const publicUrl = process.env.PUBLIC_URL
@@ -83,6 +84,8 @@ app.use((req, res, next) => {
   if (!req.session?.userId) return res.status(401).json({error: 'Unauthorized'})
   next()
 })
+
+app.use('/api', trustMarkRoutes(oidf, publicUrl))
 
 // --- User management (admin only) ---
 

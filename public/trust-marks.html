@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+ <head>
+  <meta charset="UTF-8">
+  <title>Trust marks · Trust Registry Admin</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="favicon.png">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <script src="https://unpkg.com/translate-element/translate-element.js" defer></script>
+ </head>
+ <body>
+  <header>
+   <div class="header-left">
+    <h1 lang="en">Trust Registry Admin</h1>
+   </div>
+   <div class="header-right">
+    <nav class="page-nav">
+     <a href="./" lang="en">Subordinates</a>
+     <a href="./trust-marks.html" aria-current="page" lang="en">Trust marks</a>
+    </nav>
+    <translate-element src="./translations.json"></translate-element>
+   </div>
+  </header>
+
+  <main>
+   <p id="page-error" class="error" hidden></p>
+
+   <section class="panel" aria-labelledby="types-title">
+    <h2 id="types-title" lang="en">Trust mark types</h2>
+    <p class="hint" lang="en">The Trust Anchor issues every type listed here. Its Entity Configuration names it as the issuer of each type in trust_mark_issuers.</p>
+    <div class="table-card">
+     <table>
+      <thead>
+       <tr>
+        <th lang="en">Type</th>
+        <th lang="en">Issuers</th>
+        <th lang="en">Lifetime</th>
+        <th lang="en">Reference</th>
+        <th lang="en">Delete</th>
+       </tr>
+      </thead>
+      <tbody id="types"></tbody>
+     </table>
+    </div>
+    <form id="type-form">
+     <h3 lang="en">Add a type</h3>
+     <div class="panel-grid">
+      <div class="form-group">
+       <label for="type-identifier" lang="en">Type identifier (URL)</label>
+       <input id="type-identifier" type="url" required placeholder="https://example.org/trust-marks/issuer/pension">
+      </div>
+      <div class="form-group">
+       <label for="type-ref" lang="en">Reference (URL of the rule)</label>
+       <input id="type-ref" type="url" placeholder="https://example.org/rulebook.html#who-may-issue">
+      </div>
+      <div class="form-group">
+       <label for="type-lifetime" lang="en">Default lifetime (days)</label>
+       <input id="type-lifetime" type="number" min="1" value="365">
+      </div>
+     </div>
+     <p id="type-error" class="error" hidden></p>
+     <button type="submit" class="btn btn-primary"><span lang="en">Add type</span></button>
+    </form>
+   </section>
+
+   <section class="panel" aria-labelledby="issue-title">
+    <h2 id="issue-title" lang="en">Issue a trust mark</h2>
+    <form id="issue-form">
+     <div class="panel-grid">
+      <div class="form-group">
+       <label for="issue-type" lang="en">Type</label>
+       <select id="issue-type" required></select>
+      </div>
+      <div class="form-group">
+       <label for="issue-sub" lang="en">Subject</label>
+       <select id="issue-sub" required></select>
+      </div>
+      <div class="form-group">
+       <label for="issue-days" lang="en">Valid for (days)</label>
+       <input id="issue-days" type="number" min="1">
+      </div>
+      <div class="form-group">
+       <label for="issue-ref" lang="en">Reference (URL of the rule)</label>
+       <input id="issue-ref" type="url">
+      </div>
+     </div>
+     <p id="issue-error" class="error" hidden></p>
+     <button type="submit" class="btn btn-primary"><span lang="en">Issue</span></button>
+    </form>
+    <div id="issue-result" hidden>
+     <h3 lang="en">Issued</h3>
+     <p id="issue-where"></p>
+     <div class="form-group">
+      <label for="issue-jwt" lang="en">Trust mark (JWT)</label>
+      <textarea id="issue-jwt" rows="5" readonly></textarea>
+     </div>
+     <button type="button" id="copy-jwt" class="btn btn-outline"><span lang="en">Copy</span></button>
+     <pre id="issue-payload"></pre>
+    </div>
+   </section>
+
+   <section class="panel" aria-labelledby="issued-title">
+    <h2 id="issued-title" lang="en">Issued trust marks</h2>
+    <div class="table-card">
+     <table>
+      <thead>
+       <tr>
+        <th lang="en">Type</th>
+        <th lang="en">Subject</th>
+        <th lang="en">Status</th>
+        <th lang="en">Expires</th>
+        <th lang="en">Revoke</th>
+       </tr>
+      </thead>
+      <tbody id="issued"></tbody>
+     </table>
+    </div>
+   </section>
+  </main>
+
+  <script>
+    const $ = id => document.getElementById(id)
+    let types = []
+
+    async function api(path, options = {}) {
+      const resp = await fetch('./api' + path, {
+        ...options,
+        headers: options.body ? {'Content-Type': 'application/json'} : {},
+      })
+      if (resp.status === 401) { location.href = './'; return null }
+      const json = await resp.json().catch(() => null)
+      if (!resp.ok) throw new Error(json?.error || `HTTP ${resp.status}`)
+      return json
+    }
+
+    function showError(el, e) {
+      el.textContent = e ? e.message || String(e) : ''
+      el.hidden = !e
+    }
+
+    function cell(tr, text, className) {
+      const td = document.createElement('td')
+      if (className) td.className = className
+      td.textContent = text ?? ''
+      tr.appendChild(td)
+      return td
+    }
+
+    function date(seconds) {
+      return seconds ? new Date(seconds * 1000).toISOString().slice(0, 10) : '–'
+    }
+
+    function button(label, onclick) {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'btn-icon delete'
+      b.textContent = label
+      b.onclick = onclick
+      return b
+    }
+
+    async function loadTypes() {
+      types = await api('/trust-mark-types') || []
+      const tbody = $('types')
+      tbody.innerHTML = ''
+      const select = $('issue-type')
+      select.innerHTML = ''
+      for (const type of types) {
+        const tr = document.createElement('tr')
+        cell(tr, type.trust_mark_type, 'mono')
+        cell(tr, (type.issuers || []).join(', '), 'mono')
+        cell(tr, type.lifetime ? `${Math.round(type.lifetime / 86400)} d` : '–')
+        cell(tr, type.ref, 'mono')
+        cell(tr, '').appendChild(button('Delete', async () => {
+          if (!confirm(`Delete trust mark type ${type.trust_mark_type}?`)) return
+          try { await api(`/trust-mark-types?type=${encodeURIComponent(type.trust_mark_type)}`, {method: 'DELETE'}); await loadTypes() }
+          catch (e) { showError($('page-error'), e) }
+        }))
+        tbody.appendChild(tr)
+        const opt = document.createElement('option')
+        opt.value = opt.textContent = type.trust_mark_type
+        select.appendChild(opt)
+      }
+      fillIssueDefaults()
+    }
+
+    async function loadSubjects() {
+      const subs = await api('/trust-mark-subjects') || []
+      const select = $('issue-sub')
+      select.innerHTML = ''
+      for (const sub of subs) {
+        const opt = document.createElement('option')
+        opt.value = sub.entity_id
+        opt.textContent = sub.name ? `${sub.name} (${sub.entity_id})` : sub.entity_id
+        select.appendChild(opt)
+      }
+    }
+
+    async function loadIssued() {
+      const marks = await api('/trust-marks') || []
+      const tbody = $('issued')
+      tbody.innerHTML = ''
+      for (const mark of marks) {
+        const p = mark.payload || {}
+        const tr = document.createElement('tr')
+        cell(tr, mark.trust_mark_type, 'mono')
+        cell(tr, mark.entity_id, 'mono')
+        cell(tr, mark.status)
+        cell(tr, date(p.exp))
+        const td = cell(tr, '')
+        if (mark.status === 'active') {
+          td.appendChild(button('Revoke', async () => {
+            if (!confirm(`Revoke the trust mark of ${mark.entity_id}?`)) return
+            try {
+              await api('/trust-marks/revoke', {method: 'POST', body: JSON.stringify({trust_mark_type: mark.trust_mark_type, sub: mark.entity_id})})
+              await loadIssued()
+            } catch (e) { showError($('page-error'), e) }
+          }))
+        }
+        tbody.appendChild(tr)
+      }
+    }
+
+    function fillIssueDefaults() {
+      const type = types.find(t => t.trust_mark_type === $('issue-type').value)
+      $('issue-days').value = type?.lifetime ? Math.round(type.lifetime / 86400) : ''
+      $('issue-ref').value = type?.ref || ''
+    }
+    $('issue-type').onchange = fillIssueDefaults
+
+    $('type-form').onsubmit = async e => {
+      e.preventDefault()
+      showError($('type-error'))
+      try {
+        await api('/trust-mark-types', {method: 'POST', body: JSON.stringify({
+          trust_mark_type: $('type-identifier').value,
+          ref: $('type-ref').value,
+          lifetimeDays: $('type-lifetime').value,
+        })})
+        e.target.reset()
+        await loadTypes()
+      } catch (err) { showError($('type-error'), err) }
+    }
+
+    $('issue-form').onsubmit = async e => {
+      e.preventDefault()
+      showError($('issue-error'))
+      $('issue-result').hidden = true
+      try {
+        const result = await api('/trust-marks', {method: 'POST', body: JSON.stringify({
+          trust_mark_type: $('issue-type').value,
+          sub: $('issue-sub').value,
+          expDays: $('issue-days').value,
+          ref: $('issue-ref').value,
+        })})
+        $('issue-jwt').value = result.jwt
+        $('issue-payload').textContent = JSON.stringify(result.payload, null, 2)
+        $('issue-where').textContent = result.attachedTo
+          ? `Added to the subject's Entity Configuration, which this registry hosts (account ${result.attachedTo}), and republished.`
+          : 'The subject hosts its own Entity Configuration: send it this JWT to publish in trust_marks, with trust_mark_type set to the type above.'
+        $('issue-result').hidden = false
+        await loadIssued()
+      } catch (err) { showError($('issue-error'), err) }
+    }
+
+    $('copy-jwt').onclick = () => navigator.clipboard.writeText($('issue-jwt').value)
+
+    Promise.all([loadTypes(), loadSubjects(), loadIssued()])
+      .catch(e => showError($('page-error'), e))
+  </script>
+ </body>
+</html>
