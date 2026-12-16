@@ -6,7 +6,6 @@ Admin UI and Express backend for the OpenID Federation Trust Anchor `https://fin
 
 - `index.js`: all HTTP routes.
 - `db.js`: Knex on SQLite or Postgres. Tables: `users`, `sessions`, and `subordinates` (each subordinate's tenant and entity types).
-- `lib/admin-client.js`: the SDK client, renewing its access token on demand.
 - `lib/safe-fetch.js`: fetches external URLs (https only, public addresses only).
 - `lib/subordinate-info.js`: reads and writes the `subordinates` table.
 - `public/`: the frontend, with no build step. `index.html` has the JavaScript inline.

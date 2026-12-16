@@ -153,7 +153,7 @@ ssh $ADMIN_USERNAME@$HOSTNAME "cd github/trustregistry-ui && npm ci && source en
 
 ssh $ADMIN_USERNAME@$HOSTNAME "pm2 logs"
 
-ssh $ADMIN_USERNAME@$HOSTNAME "cd github/trustregistry-ui && git stash && git pull && source env.sh && npm ci && pm2 restart 0 --update-env"
+ssh $ADMIN_USERNAME@$HOSTNAME "cd github/trustregistry-ui && git stash && git pull && source env.sh && npm ci && pm2 restart ${HOSTNAME} --update-env"
 ```
 
 ## Updating a running deployment

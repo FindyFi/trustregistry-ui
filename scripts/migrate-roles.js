@@ -3,7 +3,7 @@
 // Subordinate Statements' metadata into this UI's database, then deletes the "roles" entries and
 // republishes the statements. Without --apply, only reports what it would do.
 import {parseArgs} from 'node:util'
-import {AdminClient} from '../lib/admin-client.js'
+import {Admin} from '@findyfi/trustregistry-admin'
 import {db, initDb} from '../db.js'
 import {subordinateInfo, updateSubordinateInfo, entityTypesFromRoles} from '../lib/subordinate-info.js'
 
@@ -16,7 +16,8 @@ if (!API_URL || !AUTH_URL || !CLIENT_ID || !CLIENT_SECRET) {
   process.exit(1)
 }
 
-const oidf = new AdminClient(API_URL, {authUrl: AUTH_URL, clientId: CLIENT_ID, clientSecret: CLIENT_SECRET})
+const oidf = new Admin(API_URL)
+await oidf.authenticate(AUTH_URL, CLIENT_ID, CLIENT_SECRET)
 if (apply) await initDb()
 
 let changed = 0

@@ -11,7 +11,7 @@
   "license": "ISC",
   "description": "A simple user interface for administrating an OpenID Federation server",
   "dependencies": {
-    "@findyfi/trustregistry-admin": "^0.0.4",
+    "@findyfi/trustregistry-admin": "^0.0.5",
     "bcryptjs": "^3.0.3",
     "better-sqlite3": "^12.9.0",
     "connect-session-knex": "^5.0.0",
