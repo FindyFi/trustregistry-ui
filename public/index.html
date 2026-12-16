@@ -73,8 +73,11 @@
     <h2 lang="en">Subordinates</h2>
     <button id="add-btn" type="button" class="btn btn-primary">+ <span lang="en">Add subordinate</span></button>
    </div>
-   <p id="list-error" class="error list-error" role="alert" lang="en" hidden>Failed to load subordinates. Please try again later.</p>
-   <div class="table-card">
+   <div id="list-error" class="error list-error" role="alert" hidden>
+    <span id="list-error-text"></span>
+    <button id="list-retry" type="button" class="btn btn-outline"><span lang="en">Try again</span></button>
+   </div>
+   <div class="table-card" id="list-card">
     <table>
      <caption lang="en">Subordinates</caption>
      <thead>
@@ -92,6 +95,9 @@
      </thead>
      <tbody id="list"></tbody>
     </table>
+    <p id="list-loading" class="list-loading" role="status" hidden>
+     <span class="spinner spinner-dark"></span><span lang="en">Loading subordinates…</span>
+    </p>
    </div>
 
    <!-- User management (administrators only) -->
@@ -100,6 +106,7 @@
      <h2 lang="en">Users</h2>
      <button id="add-user-btn" type="button" class="btn btn-primary">+ <span lang="en">Add user</span></button>
     </div>
+    <p id="users-error" class="error list-error" role="alert" hidden></p>
     <div class="table-card">
      <table>
       <caption lang="en">Users</caption>
@@ -293,12 +300,58 @@
     let isEditing = false
     let currentUser = null
 
+    const LOAD_TIMEOUT_MS = 60_000
+    const NOT_RESPONDING = 'The server is not responding. Please try again later.'
+
+    // fetch() that rejects with a message for the user if the backend can't be reached,
+    // including when the proxy in front of it answers on its behalf
+    async function request(url, options) {
+      let resp
+      try {
+        resp = await fetch(url, options)
+      } catch (e) {
+        throw new Error(NOT_RESPONDING, {cause: e})
+      }
+      if ([502, 503, 504].includes(resp.status)) throw new Error(NOT_RESPONDING)
+      return resp
+    }
+
+    // For reads only: a write that times out here could still be carried out by the server
+    async function load(url) {
+      const resp = await request(url, {signal: AbortSignal.timeout(LOAD_TIMEOUT_MS)})
+      if (resp.status === 401) { showLogin(); return null }
+      if (!resp.ok) {
+        const body = await resp.json().catch(() => ({}))
+        throw new Error(body.error || `HTTP ${resp.status}`)
+      }
+      try {
+        return await resp.json()
+      } catch (e) {
+        throw new Error(NOT_RESPONDING, {cause: e})
+      }
+    }
+
+    // The message goes in a lang="en" element, so that it is translated
+    function showError(elem, message) {
+      const span = document.createElement('span')
+      span.lang = 'en'
+      span.textContent = message
+      elem.replaceChildren(span)
+      elem.hidden = false
+    }
+
     const tenantSelect = document.getElementById('tenant-select')
     const tenantOptions = document.getElementById('tenant-options')
     async function loadTenants() {
-      const resp = await fetch('./api/tenants')
-      if (!resp.ok) return
-      const tenants = await resp.json()
+      let tenants
+      try {
+        tenants = await load('./api/tenants')
+      } catch (e) {
+        // no message of its own: the list below depends on the same backend and shows one
+        console.error('Failed to load tenants', e)
+        return
+      }
+      if (!tenants) return
       const opts = tenantSelect.querySelectorAll('option[value]:not([value=""])')
       opts.forEach(opt => opt.remove())
       for (const t of tenants) {
@@ -346,34 +399,47 @@
     }
 
     async function checkAuth() {
-      const resp = await fetch('./api/auth/me')
-      if (!resp.ok) { showLogin(); return }
-      showApp(await resp.json())
+      try {
+        const user = await load('./api/auth/me')
+        if (user) showApp(user)
+      } catch (e) {
+        console.error('Failed to check the session', e)
+        showLogin()
+        showError(document.getElementById('login-error'), NOT_RESPONDING)
+      }
     }
 
     document.getElementById('login-form').onsubmit = async function (e) {
       e.preventDefault()
       const errorEl = document.getElementById('login-error')
       errorEl.hidden = true
-      const resp = await fetch('./api/auth/login', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          username: document.getElementById('login-username').value.trim(),
-          password: document.getElementById('login-password').value,
+      let user
+      try {
+        const resp = await request('./api/auth/login', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            username: document.getElementById('login-username').value.trim(),
+            password: document.getElementById('login-password').value,
+          })
         })
-      })
-      if (resp.ok) {
-        showApp(await resp.json())
-      } else {
-        const err = await resp.json()
-        errorEl.textContent = err.error || 'Login failed'
-        errorEl.hidden = false
+        const body = await resp.json().catch(() => ({}))
+        if (!resp.ok) throw new Error(body.error || 'Login failed')
+        user = body
+      } catch (e) {
+        showError(errorEl, e.message)
+        return
       }
+      showApp(user)
     }
 
     document.getElementById('logout-btn').onclick = async function () {
-      await fetch('./api/auth/logout', {method: 'POST'})
+      try {
+        await request('./api/auth/logout', {method: 'POST'})
+      } catch (e) {
+        alert(e.message) // the session is still open, so don't pretend otherwise
+        return
+      }
       currentUser = null
       selectedTenant = ''
       showLogin()
@@ -563,7 +629,7 @@
       submitBtn.disabled = true
       submitSpinner.hidden = false
       try {
-        const resp = await fetch(addUrl, params)
+        const resp = await request(addUrl, params)
         if (resp.ok) {
           closeDrawer()
           getList()
@@ -591,6 +657,12 @@
 
     const list = document.getElementById('list')
     const listError = document.getElementById('list-error')
+    const listErrorText = document.getElementById('list-error-text')
+    const listLoading = document.getElementById('list-loading')
+    const listCard = document.getElementById('list-card')
+    let listedTenant = null // the tenant whose rows are in the table
+
+    document.getElementById('list-retry').onclick = () => getList()
 
     // Each call gets a number; a load that a newer one has overtaken (e.g. quick
     // tenant switching) discards its results instead of adding rows to the table.
@@ -598,35 +670,66 @@
 
     async function getList() {
       const request = ++listRequest
-      const subordinatesUrl = selectedTenant
-        ? `./api/subordinates?tenant=${encodeURIComponent(selectedTenant)}`
+      const tenant = selectedTenant
+      const subordinatesUrl = tenant
+        ? `./api/subordinates?tenant=${encodeURIComponent(tenant)}`
         : './api/subordinates'
+      // keep the rows when reloading the same list, but never show another tenant's rows
+      if (tenant !== listedTenant) list.replaceChildren()
+      listError.hidden = true
+      listLoading.hidden = false
+      listCard.setAttribute('aria-busy', 'true')
       let subordinates
       try {
-        const resp = await fetch(subordinatesUrl)
-        if (resp.status === 401) { showLogin(); return }
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
-        subordinates = await resp.json()
+        subordinates = await load(subordinatesUrl)
       } catch (e) {
         console.error('Failed to load subordinates', e)
-        if (request === listRequest) {
-          list.replaceChildren() // don't leave another tenant's rows under the error
-          listError.hidden = false
-        }
+        if (request !== listRequest) return
+        list.replaceChildren()
+        listedTenant = null
+        showError(listErrorText, e.message === NOT_RESPONDING ? NOT_RESPONDING : 'Failed to load subordinates. Please try again later.')
+        listError.hidden = false
         return
+      } finally {
+        if (request === listRequest) {
+          listLoading.hidden = true
+          listCard.removeAttribute('aria-busy')
+        }
       }
-      // fetch the statements in parallel rather than one row at a time
-      const statements = await Promise.all(subordinates.map(sub =>
-        fetch(`./api/subordinates/${encodeURIComponent(sub.id)}`)
-          .then(resp => resp.ok ? resp.json() : {})
-          .catch(() => ({}))
-      ))
-      if (request !== listRequest) return
-      listError.hidden = true
-      list.replaceChildren(...subordinates.map((sub, i) => buildRow(sub, statements[i], i + 1)))
+      if (!subordinates || request !== listRequest) return
+      listedTenant = tenant
+      // show the rows right away; each statement cell is filled in when its statement arrives
+      const rows = subordinates.map((sub, i) => buildRow(sub, i + 1))
+      list.replaceChildren(...rows)
+      subordinates.forEach((sub, i) => loadStatement(sub, rows[i].querySelector('td.statement')))
     }
 
-    function buildRow(subordinate, meta, number) {
+    async function loadStatement(subordinate, cell) {
+      const spinner = document.createElement('span')
+      spinner.className = 'spinner spinner-dark'
+      cell.replaceChildren(spinner)
+      try {
+        const meta = await load(`./api/subordinates/${encodeURIComponent(subordinate.id)}`)
+        cell.replaceChildren()
+        if (!meta?.source_endpoint) return
+        const endpoint = meta.source_endpoint.startsWith('http') ? meta.source_endpoint : 'https://' + meta.source_endpoint
+        const a = document.createElement('a')
+        a.href = `${endpoint}?sub=${encodeURIComponent(subordinate.identifier)}`
+        a.textContent = 'fetch'
+        a.lang = 'en'
+        cell.appendChild(a)
+      } catch (e) {
+        console.error(`Failed to load the statement of ${subordinate.identifier}`, e)
+        const failed = document.createElement('span')
+        failed.className = 'statement-error'
+        failed.lang = 'en'
+        failed.textContent = 'unavailable'
+        failed.title = e.message
+        cell.replaceChildren(failed)
+      }
+    }
+
+    function buildRow(subordinate, number) {
       const tr = document.createElement('tr')
         const subName = subordinate?.metadata?.federation_entity?.display_name || subordinate?.metadata?.federation_entity?.organization_name || subordinate.identifier
         const id = document.createElement('th')
@@ -664,14 +767,6 @@
 
         const stmt = document.createElement('td')
         stmt.className = 'statement'
-        if (meta && meta.source_endpoint) {
-          if (!meta.source_endpoint.startsWith('http')) meta.source_endpoint = 'https://' + meta.source_endpoint
-          const ma = document.createElement('a')
-          ma.href = `${meta.source_endpoint}?sub=${encodeURIComponent(subordinate.identifier)}`
-          ma.textContent = 'fetch'
-          ma.lang = 'en'
-          stmt.appendChild(ma)
-        }
         tr.appendChild(stmt)
 
         const mod = document.createElement('td')
@@ -726,7 +821,7 @@
         da.onclick = function (e) {
           e.preventDefault()
           if (!confirm(`Delete subordinate ${subordinate.id}?`)) return
-          fetch(`./api/subordinates/${encodeURIComponent(subordinate.id)}`, {method: 'DELETE'})
+          request(`./api/subordinates/${encodeURIComponent(subordinate.id)}`, {method: 'DELETE'})
             .then(async resp => {
               const body = await resp.json().catch(() => ({}))
               if (!resp.ok) {
@@ -737,6 +832,7 @@
               tr.remove()
               if (currentUser?.isAdmin) loadTenants()
             })
+            .catch(e => alert(e.message))
         }
         del.appendChild(da)
         tr.appendChild(del)
@@ -756,9 +852,17 @@
     const userError = document.getElementById('user-error')
 
     async function loadUsers() {
-      const resp = await fetch('./api/users')
-      if (!resp.ok) return
-      const users = await resp.json()
+      const usersError = document.getElementById('users-error')
+      let users
+      try {
+        users = await load('./api/users')
+      } catch (e) {
+        console.error('Failed to load users', e)
+        showError(usersError, e.message === NOT_RESPONDING ? NOT_RESPONDING : 'Failed to load users. Please try again later.')
+        return
+      }
+      if (!users) return
+      usersError.hidden = true
       userList.replaceChildren(...users.map(buildUserRow))
     }
 
@@ -798,7 +902,13 @@
       tr.appendChild(cell(iconButton('Edit', 'edit', () => openUserDrawer(user)), 'modify'))
       const del = iconButton('Delete', 'delete', async () => {
         if (!confirm(`Delete user ${user.username}?`)) return
-        const resp = await fetch(`./api/users/${encodeURIComponent(user.id)}`, {method: 'DELETE'})
+        let resp
+        try {
+          resp = await request(`./api/users/${encodeURIComponent(user.id)}`, {method: 'DELETE'})
+        } catch (e) {
+          alert(e.message)
+          return
+        }
         if (!resp.ok) {
           const err = await resp.json().catch(() => ({}))
           alert(err.error || `Failed to delete user (${resp.status})`)
@@ -856,11 +966,17 @@
       }
       if (userPassword.value) body.password = userPassword.value
       if (!editing) body.username = userUsername.value.trim()
-      const resp = await fetch(editing ? `./api/users/${encodeURIComponent(userId.value)}` : './api/users', {
-        method: editing ? 'PATCH' : 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(body),
-      })
+      let resp
+      try {
+        resp = await request(editing ? `./api/users/${encodeURIComponent(userId.value)}` : './api/users', {
+          method: editing ? 'PATCH' : 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(body),
+        })
+      } catch (e) {
+        showError(userError, e.message)
+        return
+      }
       if (resp.ok) {
         closeUserDrawer()
         loadUsers()

@@ -476,6 +476,10 @@ td.modify, td.delete { text-align: center; white-space: nowrap; width: 5rem; }
   border-radius: 50%;
   animation: spin 0.7s linear infinite;
 }
+.spinner-dark { /* on a light background */
+  border-color: var(--color-border);
+  border-top-color: var(--color-primary);
+}
 .spinner[hidden] {
   display: none;
 }
@@ -588,6 +592,20 @@ thead th.col-admin, td.admin { text-align: center; }
 
 .list-error {
   margin: 0 0 0.75rem;
+}
+.list-error .btn {
+  margin-left: 0.75rem;
+}
+
+.list-loading {
+  color: var(--color-text-muted);
+  margin: 0;
+  padding: 1.25rem;
+  text-align: center;
+}
+
+.statement-error {
+  color: var(--color-error);
 }
 
 /* ─── Tenant selector ─── */

@@ -29,6 +29,21 @@
     "Failed to load subordinates. Please try again later.": {
         "fi": "Verkoston jäsenten lataaminen epäonnistui. Yritä myöhemmin uudelleen."
     },
+    "Loading subordinates…": {
+        "fi": "Ladataan verkoston jäseniä…"
+    },
+    "The server is not responding. Please try again later.": {
+        "fi": "Palvelin ei vastaa. Yritä myöhemmin uudelleen."
+    },
+    "Failed to load users. Please try again later.": {
+        "fi": "Käyttäjien lataaminen epäonnistui. Yritä myöhemmin uudelleen."
+    },
+    "Try again": {
+        "fi": "Yritä uudelleen"
+    },
+    "unavailable": {
+        "fi": "ei saatavilla"
+    },
     "Add subordinate": {
         "fi": "Lisää jäsen"
     },
