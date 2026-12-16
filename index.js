@@ -1,5 +1,4 @@
 import {randomUUID} from 'node:crypto';
-import {readFile, writeFile} from 'node:fs/promises'
 import express from 'express'
 import session from 'express-session'
 import {ConnectSessionKnexStore} from 'connect-session-knex'
@@ -8,6 +7,10 @@ import bcrypt from 'bcryptjs'
 import {db, initDb} from './db.js'
 import {AdminClient} from './lib/admin-client.js'
 import {safeFetch, isHttpsUrl, UnsafeUrlError} from './lib/safe-fetch.js'
+import {
+  allSubordinateInfo, subordinateInfo, subordinateTenant, subordinateTenants, updateSubordinateInfo,
+  moveSubordinateInfo, deleteSubordinateInfo, parseEntityTypes, entityTypesFromRoles,
+} from './lib/subordinate-info.js'
 
 const apiUrl = process.env.API_URL
 const publicUrl = process.env.PUBLIC_URL
@@ -151,8 +154,7 @@ function requireAdmin(req, res, next) {
 // Admins may access every subordinate; tenant users only those mapped to their tenant.
 async function canAccessSubordinate(req, subId) {
   if (req.session.isAdmin) return true
-  const tenantMap = await readTenantMap()
-  return tenantMap[subId] === req.session.tenantUsername
+  return !!req.session.tenantUsername && await subordinateTenant(subId) === req.session.tenantUsername
 }
 
 async function findSubordinate(predicate) {
@@ -167,8 +169,7 @@ const findSubordinateByIdentifier = identifier => findSubordinate(sub => sub.ide
 // they must not be wiped or deleted as a side effect of subordinate operations.
 async function isTenantAccount(username) {
   if (username === 'root') return true
-  const tenantMap = await readTenantMap()
-  if (Object.values(tenantMap).includes(username)) return true
+  if ((await subordinateTenants()).includes(username)) return true
   return !!await db('users').where({tenant_username: username}).first()
 }
 
@@ -278,14 +279,13 @@ app.get('/api/accounts', requireAdmin, async (req, res) => {
   }
 })
 
-// Only accounts actually used as tenants: assigned to a user or to a subordinate in the tenant map.
+// Only accounts actually used as tenants: assigned to a user or to a subordinate.
 // Most registry accounts are not tenants (subordinates' own accounts, configurations the registry
 // publishes for other entities); /api/accounts lists them all.
 app.get('/api/tenants', requireAdmin, async (req, res) => {
   try {
-    const tenantMap = await readTenantMap()
     const userTenants = await db('users').whereNotNull('tenant_username').distinct().pluck('tenant_username')
-    const tenantNames = [...new Set([...Object.values(tenantMap), ...userTenants])]
+    const tenantNames = [...new Set([...await subordinateTenants(), ...userTenants])]
     const accounts = await oidf.accounts()
     const tenants = await Promise.all(tenantNames.map(async username => {
       const acc = accounts.find(a => a.username === username)
@@ -344,11 +344,12 @@ app.get('/api/configuration/:id', async (req, res) => {
 
 app.get('/api/subordinates', async (req, res) => {
   try {
-    const tenantMap = await readTenantMap()
+    const info = await allSubordinateInfo()
+    const infoOf = sub => info.get(String(sub.id)) || {tenant: null, entityTypes: null}
     const tenant = req.session.isAdmin ? (req.query.tenant || null) : req.session.tenantUsername
     let results = await oidf.getSubordinates()
     if (tenant) {
-      results = results.filter(sub => tenantMap[sub.id] === tenant)
+      results = results.filter(sub => infoOf(sub).tenant === tenant)
     }
     for (const sub of results) {
       const metadata = await oidf.getSubordinateMetadata(sub.id)
@@ -356,13 +357,18 @@ app.get('/api/subordinates', async (req, res) => {
       for (const entry of metadata) {
         sub.metadata[entry.key] = entry.metadata
       }
+      // "roles" is where older versions recorded the entity types, in the published statement;
+      // it is used until the subordinate is saved again or scripts/migrate-roles.js has run
+      const {roles, ...ownMetadata} = sub.metadata
+      sub.metadata = ownMetadata
+      sub.entity_types = infoOf(sub).entityTypes ?? entityTypesFromRoles(roles) ?? []
       const jwks = await oidf.getSubordinateJWKS(sub.id)
       // console.log('JWKS for subordinate', sub.id, JSON.stringify(jwks, null, 1))
       sub.jwks = []
       for (const entry of jwks) {
         sub.jwks.push(entry.key)
       }
-      sub.tenant = tenantMap[sub.id] || null
+      sub.tenant = infoOf(sub).tenant
     }
     res.json(results)
   } catch (e) {
@@ -395,6 +401,8 @@ app.post('/api/subordinates', async (req, res) => {
     }
     const keyError = jwksError(json.jwks)
     if (keyError) return res.status(400).json({error: keyError})
+    const types = requestEntityTypes(json)
+    if (types.error) return res.status(400).json({error: types.error})
     compactFederationEntity(json.metadata)
 
     // An existing subordinate is changed with PUT (the edit form), never added again: adding it again
@@ -441,14 +449,9 @@ app.post('/api/subordinates', async (req, res) => {
     const sub = await oidf.addSubordinate(identifier)
     results['New subordinate'] = sub
     const tenant = req.session.isAdmin ? tenantName(json.tenant) : req.session.tenantUsername
-    if (tenant) {
-      const tenantMap = await readTenantMap()
-      tenantMap[sub.id] = tenant
-      await writeTenantMap(tenantMap)
-    }
-    if (json.roles) {
-      results['Added subordinate roles'] = await addRoles(oidf, sub.id, json.roles)
-    }
+    await updateSubordinateInfo(sub.id, {tenant, entityTypes: types.entityTypes ?? null})
+    results['Tenant'] = tenant
+    results['Entity types'] = types.entityTypes ?? null
     const addResp = await addMetadata(oidf, json.metadata, acc.username, sub.id)
     results['New account metadata'] = JSON.stringify(addResp, null, 1)
     results[`Subordinate key sets:`] = await addSubordinateJWKS(oidf, sub.id, json.jwks)
@@ -474,6 +477,13 @@ app.put('/api/subordinates/:id', async (req, res) => {
     }
     const keyError = jwksError(json.jwks)
     if (keyError) return res.status(400).json({error: keyError})
+    const types = requestEntityTypes(json)
+    if (types.error) return res.status(400).json({error: types.error})
+    if (!types.entityTypes && (await subordinateInfo(subId)).entityTypes == null) {
+      // the old "roles" entry is deleted with the rest of the metadata below: keep what it recorded
+      const roles = (await oidf.getSubordinateMetadata(subId)).find(m => m.key === 'roles')
+      if (roles) types.entityTypes = entityTypesFromRoles(roles.metadata)
+    }
     compactFederationEntity(json.metadata)
     if (json.identifier !== existing.identifier && !req.session.isAdmin) {
       // Changing the identifier must not let a tenant user take over another entity's account
@@ -504,12 +514,7 @@ app.put('/api/subordinates/:id', async (req, res) => {
       subId = sub.id
       // console.log(acc)
       results['Created new account'] = acc
-      const tenantMap = await readTenantMap()
-      if (tenantMap[oldSubId]) {
-        tenantMap[subId] = tenantMap[oldSubId]
-        delete tenantMap[oldSubId]
-        await writeTenantMap(tenantMap)
-      }
+      await moveSubordinateInfo(oldSubId, subId)
     }
     // else if (subId != acc.id) {
     //   subId = acc.id
@@ -522,8 +527,10 @@ app.put('/api/subordinates/:id', async (req, res) => {
     results['Deleted subordinate JWKS'] = await deleteSubordinateKeySets(oidf, subId)
     results['Subordinate key sets'] = await addSubordinateJWKS(oidf, subId, keys)
 
-    if (json.roles) {
-      results['Added roles'] = await addRoles(oidf, subId, json.roles)
+    // the subordinate's metadata was all deleted above, including any old "roles" entry
+    if (types.entityTypes) {
+      await updateSubordinateInfo(subId, {entityTypes: types.entityTypes})
+      results['Entity types'] = types.entityTypes
     }
     const addResp = await addMetadata(oidf, json.metadata, acc.username, subId)
     results['New account metadata'] = JSON.stringify(addResp, null, 1)
@@ -534,7 +541,9 @@ app.put('/api/subordinates/:id', async (req, res) => {
     results['Added authority hint'] = await oidf.addAuthorityHint(publicUrl, acc.username)
     if (req.session.isAdmin && 'tenant' in json) {
       // admins can move a subordinate to another tenant; an empty value removes it from any tenant
-      results['Tenant'] = await setSubordinateTenant(subId, tenantName(json.tenant))
+      const tenant = tenantName(json.tenant)
+      await updateSubordinateInfo(subId, {tenant})
+      results['Tenant'] = tenant
     }
     results['Published subordinate metadata'] = await oidf.publishSubordinateStatement(subId)
     res.json(results)
@@ -564,9 +573,7 @@ app.delete('/api/subordinates/:id', async (req, res) => {
       console.warn(`No account found for identifier ${sub.identifier}`)
     }
     results['Deleted subordinate'] = await oidf.deleteSubordinate(req.params.id)
-    const tenantMap = await readTenantMap()
-    delete tenantMap[req.params.id]
-    await writeTenantMap(tenantMap)
+    await deleteSubordinateInfo(sub.id)
     res.json(results)
   } catch (e) {
     serverError(res, e)
@@ -710,14 +717,6 @@ async function addSubordinateJWKS(oidf, subId, jwks) {
   return results
 }
 
-async function addRoles(oidf, subId, roles) {
-  let entry = {
-    key: 'roles',
-    metadata: roles
-  }
-  return await oidf.addSubordinateMetadata(subId, entry)
- }
-
 async function addPolicy(oidf) {
   let entry = {
     key: 'metadata_policy',
@@ -815,22 +814,13 @@ async function deleteSubordinateKeySets(oidf, subId) {
 
 const tenantName = value => typeof value === 'string' ? value.trim() || null : null
 
-async function setSubordinateTenant(subId, tenant) {
-  const tenantMap = await readTenantMap()
-  if (tenant) tenantMap[subId] = tenant
-  else delete tenantMap[subId]
-  await writeTenantMap(tenantMap)
-  return tenant
-}
-
-async function readTenantMap() {
-  try {
-    return JSON.parse(await readFile('tenant-map.json', 'utf8'))
-  } catch {
-    return {}
-  }
-}
-
-async function writeTenantMap(map) {
-  await writeFile('tenant-map.json', JSON.stringify(map, null, 2))
+// The entity types a subordinate request sets: {entityTypes}, {error}, or {} to keep the recorded ones.
+// They are this UI's own record of which metadata to fetch and check, kept in its database and never
+// published, so any "roles" entry in the submitted metadata is dropped.
+function requestEntityTypes(json) {
+  if (json.metadata && typeof json.metadata === 'object') delete json.metadata.roles
+  if ('entity_types' in json) return parseEntityTypes(json.entity_types)
+  // a page loaded before this version sends {"roles": {"issuer": "openid_credential_issuer", ...}}
+  if (json.roles && typeof json.roles === 'object') return {entityTypes: entityTypesFromRoles(json.roles) ?? []}
+  return {}
 }

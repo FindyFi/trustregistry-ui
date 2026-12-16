@@ -602,17 +602,15 @@
     addForm.onsubmit = async function (e) {
       e.preventDefault()
       addError.hidden = true
-      const roles = {}
-      for (const box of addForm.querySelectorAll('input[name="metadatakey"]')) {
-        if (box.checked) roles[box.id] = box.value
-      }
+      // which metadata this UI fetches and checks for the entity; kept in this UI's database, not published
+      const entityTypes = [...addForm.querySelectorAll('input[name="metadatakey"]:checked')].map(box => box.value)
       let addUrl = './api/subordinates'
       const params = {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
           identifier: this.identifier.value.trim(),
-          roles: roles,
+          entity_types: entityTypes,
           jwks: JSON.parse(this.jwks.value),
           metadata: JSON.parse(this.metadata.value)
         })
@@ -797,14 +795,11 @@
           contact.value = subordinate?.metadata?.federation_entity?.contacts?.join(', ') || ''
           policy.value = subordinate?.metadata?.federation_entity?.policy_uri || ''
           subTenant.value = subordinate.tenant || ''
-          // copy, don't delete: the row's data must survive the drawer being reopened
-          const {roles, ...metadata} = subordinate.metadata || {}
-          for (const roleId in roles || {}) {
-            const box = document.getElementById(roleId)
-            if (box) box.checked = true
+          for (const box of addForm.querySelectorAll('input[name="metadatakey"]')) {
+            box.checked = (subordinate.entity_types || []).includes(box.value)
           }
           setJWKS(subordinate.jwks)
-          addForm.metadata.value = JSON.stringify(metadata, null, 2) + '\n'
+          addForm.metadata.value = JSON.stringify(subordinate.metadata || {}, null, 2) + '\n'
         }
         mod.appendChild(ea)
         tr.appendChild(mod)

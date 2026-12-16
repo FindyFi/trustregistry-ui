@@ -1,6 +1,6 @@
 # OpenID Federation Trust Registry Admin UI
 
-A web-based administration interface for managing an [OpenID Federation](https://openid.net/specs/openid-federation-1_0.html) Trust Registry. It allows federation operators to onboard and manage subordinate entities — issuers, verifiers, relying parties, and other federation participants — by maintaining their metadata, cryptographic keys, roles, and authority hints.
+A web-based administration interface for managing an [OpenID Federation](https://openid.net/specs/openid-federation-1_0.html) Trust Registry. It allows federation operators to onboard and manage subordinate entities — issuers, verifiers, relying parties, and other federation participants — by maintaining their metadata, cryptographic keys, and authority hints.
 
 ## Architecture
 
@@ -21,7 +21,7 @@ Auth Server (AUTH_URL)
 
 **Frontend** (`public/`) — Vanilla HTML/CSS/JS. No build step. Displays a table of subordinate entities with add/edit/delete actions and auto-populates metadata by fetching each entity's `.well-known` endpoints.
 
-**Database** (`db.js`) — Knex query builder with SQLite (development) or PostgreSQL (production). Stores user accounts only; all federation data lives in the Trust Registry API.
+**Database** (`db.js`) — Knex query builder with SQLite (development) or PostgreSQL (production). Stores this UI's own data: users, login sessions, and each subordinate's tenant and entity types. Everything the federation publishes lives in the Trust Registry API.
 
 **Tenant model** — The Trust Registry supports multiple tenants (federation operators), each identified by an account username. Users are assigned to a tenant and can only see and manage that tenant's subordinates. Admin users can see all tenants.
 
@@ -39,7 +39,7 @@ Auth Server (AUTH_URL)
 | `TRUST_PROXY` | No | Which reverse proxies may set `X-Forwarded-For`/`X-Forwarded-Proto` ([Express `trust proxy`](https://expressjs.com/en/guide/behind-proxies.html)); defaults to `loopback`, i.e. nginx on the same host |
 | `DB_TYPE` | No | Set to `postgres` to use PostgreSQL; defaults to SQLite |
 | `DATABASE_URL` | If Postgres | PostgreSQL connection string |
-| `DB_PATH` | No | SQLite file path; defaults to `./users.db`. Holds users and login sessions |
+| `DB_PATH` | No | SQLite file path; defaults to `./users.db`. Holds users, login sessions and subordinates' tenants and entity types |
 | `PORT` | No | HTTP port; defaults to `3000` |
 
 ## Installation
@@ -68,6 +68,10 @@ A *tenant* is just a name. Users with a tenant see and manage only that tenant's
 
 - A subordinate added by a tenant user belongs to their tenant. A subordinate added by an administrator belongs to the tenant in its **Tenant** field, which defaults to the tenant selected in the header.
 - An administrator can move a subordinate to another tenant, or remove it from any tenant, with the **Tenant** field in its edit form.
+
+### Roles
+
+The **Roles** in the subordinate form are the subordinate's Entity Types (credential issuer, authorization server, …): they tell this UI which metadata to fetch from the entity's `.well-known` locations. They are kept in this UI's database with the tenant and are not published in the Subordinate Statement.
 
 Users can also be created from the command line:
 
@@ -173,6 +177,15 @@ git stash
 git pull
 npm ci
 pm2 restart ${HOSTNAME} --update-env
+```
+
+#### Upgrading to the subordinates table
+
+Older versions kept subordinates' tenants in `tenant-map.json` and recorded the roles as a non-standard `roles` entry in the published Subordinate Statements. On its first start, the new version imports `tenant-map.json` into the database and renames it to `tenant-map.json.imported`; keep that file until you have checked the tenants in the UI. Until a subordinate is saved again, its roles are read from its old `roles` entry. To move them all into the database, delete the `roles` entries and republish the statements, run (with the environment variables set):
+
+```sh
+node scripts/migrate-roles.js           # shows what it would do
+node scripts/migrate-roles.js --apply   # makes the changes
 ```
 
 If `git pull` refuses because an untracked `package-lock.json` would be overwritten (deployments made before the lockfile was committed), run `rm package-lock.json` and pull again.
