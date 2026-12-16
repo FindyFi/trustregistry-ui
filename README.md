@@ -25,6 +25,8 @@ Auth Server (AUTH_URL)
 
 **Tenant model** — The Trust Registry supports multiple tenants (federation operators), each identified by an account username. Users are assigned to a tenant and can only see and manage that tenant's subordinates. Admin users can see all tenants.
 
+**Entity Configurations** — Most subordinates sign their own Entity Configuration, and the UI only publishes a Subordinate Statement with their keys. For software without federation support, an administrator can have the registry create and sign one: the registry then holds the entity's key in an account, and the entity serves a copy it downloads with the list's "get" link. After each change the list shows "waiting for the entity to install it" until the entity serves the new version.
+
 ## Environment variables
 
 | Variable | Required | Description |
@@ -199,3 +201,14 @@ node scripts/migrate-roles.js --apply   # saves a backup (roles-backup-<time>.js
 If `git pull` refuses because an untracked `package-lock.json` would be overwritten (deployments made before the lockfile was committed), run `rm package-lock.json` and pull again.
 
 The session cookie gets the `Secure` flag only when nginx passes `X-Forwarded-Proto` (see the nginx configuration above). On an older deployment, add `proxy_set_header X-Forwarded-Proto $scheme;` to the `location /` block in `/etc/nginx/conf.d/<hostname>.conf` and run `sudo systemctl reload nginx`.
+
+### Deleting unused registry accounts
+
+Older versions created a registry account for every subordinate, also for those that sign their own Entity Configuration. To delete the unused accounts, run this on the server, in the app's directory (with the environment variables set):
+
+```sh
+node scripts/delete-unused-accounts.js           # shows what it would delete, and why it keeps the rest
+node scripts/delete-unused-accounts.js --apply   # saves a backup (accounts-backup-<time>.json) and deletes them
+```
+
+The backup doesn't include private keys, which the registry never reveals, so a deleted account's keys can't be restored.

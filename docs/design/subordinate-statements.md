@@ -315,20 +315,22 @@ Having the registry sign is a stopgap for software without federation support. T
 
 **Updating an Entity Configuration we created.** The administrator edits it with Edit:
 
-1. The metadata goes into the account, and the registry signs a new Entity Configuration with the **same key**. The Subordinate Statement's `jwks` therefore stays valid, and the statement is republished only if something in it changed.
+1. The metadata goes into the account, and the registry signs a new Entity Configuration with the **same key**. The Subordinate Statement's `jwks` therefore stays valid. (The statement is republished too, as on every save.)
 2. The entity still serves its old copy. The UI offers the new one for download and shows "waiting for the entity to install it" until the copy at the entity's address matches. The comparison ignores `iat` and `exp`, which change every time.
 3. Until then the old copy stays valid, so nothing breaks, but its metadata is out of date.
 
 Replacing the key is a separate action, because both the statement and the entity's copy have to change. It follows the key rotation steps in 5.1: both keys are in the statement until the new copy is in place.
 
-Today, the subordinate list's "get" link signs and publishes a new Entity Configuration every time it's opened, and creates a key if there is none. Publishing should happen on saving instead, and "get" should only download the current one. It should be shown only for entities with an account.
+The subordinate list's "get" link downloads the published Entity Configuration, and is shown only for entities the registry signs for. Only saving publishes a new one. (Earlier, opening the link did, and it created a key if there was none.)
 
-**When the entity starts signing for itself:** add its own key to the statement, wait until it serves its own Entity Configuration, then remove the registry's key from the statement and delete the account.
+**How the UI tells.** The registry signs for an entity if a key in its Subordinate Statement is one of the keys in its account. An account alone doesn't tell until the unused ones are deleted.
+
+**When the entity starts signing for itself:** add its own key to the statement, wait until it serves its own Entity Configuration, then remove the registry's key from the statement and delete the account with `scripts/delete-unused-accounts.js`.
 
 ## 6. Implementation plan
 
-1. **Entity types and tenants in this UI's database.** Done and merged to `main` on 16 December 2026. After deploying it, run `node scripts/migrate-roles.js`, then `--apply`. The dry run against production lists all 10 subordinates.
-2. **Registry accounts only for the entities the registry signs for** (5.10). First change saving an edit: it now takes a missing account to mean that the identifier was changed, and would try to create a new account and subordinate. Then delete the 7 unused accounts (Q2).
+1. **Entity types and tenants in this UI's database.** Done and merged to `main` on 16 December 2026. `scripts/migrate-roles.js --apply` was run in production the same day, and all 10 statements and their chains were verified.
+2. **Registry accounts only for the entities the registry signs for** (5.10). Implemented. An identifier can no longer be changed by editing: the entity is added again instead. After deploying it, delete the 7 unused accounts (Q2) with `node scripts/delete-unused-accounts.js`, then `--apply`.
 3. **Stop copying protocol metadata into statements:**
    - The role chips' fetch becomes a check that shows how the `.well-known` metadata differs from the Entity Configuration.
    - Statements carry only the vetted `federation_entity` fields (5.3) and any explicit overrides.
@@ -344,7 +346,7 @@ Today, the subordinate list's "get" link signs and publishes a new Entity Config
 ## 7. Open questions
 
 - **Q1.** Which parameters does the Trust Anchor assert? *Decided (5.3):* `display_name`, `organization_name`, `organization_uri`, `policy_uri` and organisational `contacts` (the rulebook forbids personal data); for verifiers also `client_name`, `logo_uri`, `tos_uri` and `policy_uri`; for issuers `display`. They are described in the federation policy at the Trust Anchor's `policy_uri`. The other parameters are checked but not pinned. Still open: the two changes to DIIP v5 Appendix B in 5.3.
-- **Q2.** Do subordinates that sign their own Entity Configuration need a registry account at all? *Decided: no (5.10).* Today the UI also creates a registry account for every subordinate it adds, and writes a copy of the metadata and an authority hint into it. The 7 unused accounts are deleted after a dry run (plan step 2). Checked on 16 December 2026:
+- **Q2.** Do subordinates that sign their own Entity Configuration need a registry account at all? *Decided: no (5.10).* Older versions of the UI also created a registry account for every subordinate, and wrote a copy of the metadata and an authority hint into it. The 7 unused accounts are deleted after a dry run (plan step 2). Checked on 16 December 2026:
   - **The 3 Procivis issuers:** the account *is* the entity. The registry signs their Entity Configurations with keys it holds. Their `iss` and `sub` are the Procivis URLs (`https://procivis.staging.findy.fi/ssi/openid4vci/…`), not under `findy.trustregistry.eu`, and their `authority_hints` point to `https://findy.trustregistry.eu`. The registry also serves each one at `https://findy.trustregistry.eu/<account>/.well-known/openid-federation`, but resolvers never look there: they fetch an Entity Configuration from its `sub` plus `/.well-known/openid-federation`, which Procivis serves from its downloaded copy. One of the three copies is older than the registry's current version, but only `iat` and `exp` differ.
   - **The 7 subordinates that sign their own:** the registry publishes nothing for the account (HTTP 404), but the account still holds full metadata copies, including the stale ones removed from the statements in Q3. The Shibboleth and Opintotodiste development accounts also hold registry keys (3 and 1). The subordinate list's "get" link for such an entity would create a registry key and a registry-signed Entity Configuration for an identifier the registry doesn't serve.
 - **Q3.** *Done, 16 December 2026:* the stale protocol metadata copies were deleted from the Shibboleth and both Opintotodiste statements, which were then republished and their chains verified.

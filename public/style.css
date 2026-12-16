@@ -608,6 +608,19 @@ thead th.col-admin, td.admin { text-align: center; }
   color: var(--color-error);
 }
 
+.signer-choice {
+  padding: 0 1.5rem 0.75rem;
+}
+.signer-choice[hidden], .signer-choice [hidden] { /* .btn sets display */
+  display: none;
+}
+
+.install-status {
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+  margin-top: 0.25rem;
+}
+
 /* ─── Tenant selector ─── */
 
 #tenant-area {

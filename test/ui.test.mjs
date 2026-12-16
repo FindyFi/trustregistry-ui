@@ -1,8 +1,9 @@
-// Browser test of the subordinate form's role chips. Uses the installed Google Chrome
+// Browser tests of the subordinate form and list. Uses the installed Google Chrome
 // (or the browser at CHROME_PATH) and is skipped when neither can be started.
 import assert from 'node:assert/strict'
 import {after, before, describe, it} from 'node:test'
 import {chromium} from 'playwright-core'
+import {makeKey, signEntityConfiguration} from './entity-configurations.mjs'
 import {addUser, appEnv, dbRows, freePort, makeWorkDir, startApp, startFakeRegistry} from './helpers.mjs'
 
 async function launchBrowser() {
@@ -14,7 +15,7 @@ async function launchBrowser() {
   }
 }
 
-describe('role chips', async () => {
+describe('subordinate form', async () => {
   const browser = await launchBrowser()
   const skip = browser.error ? `no browser: ${browser.error}` : false
   let registry, work, app, page
@@ -68,6 +69,39 @@ describe('role chips', async () => {
   it("doesn't carry the chips over to another subordinate", {skip}, async () => {
     await row('https://old2.example').locator('button.edit').click()
     assert.deepEqual(await checkedTypes(), ['openid_credential_verifier'])
+  })
+
+  it('offers to create an Entity Configuration when there is none, and tells when it is not installed', {skip}, async () => {
+    const identifier = 'https://hosted.example'
+    await page.click('#close-drawer')
+    await page.click('#add-btn')
+    await page.fill('#identifier', identifier)
+    await page.fill('#display-name', 'Hosted')
+    await page.press('#display-name', 'Tab')
+    await page.click('#submit')
+    await page.waitForSelector('#choose-create', {state: 'visible'})
+    assert.match(await page.innerText('#add-error'), /No Entity Configuration was found/)
+    assert.equal(await page.isVisible('#choose-own'), false)
+    if (process.env.SCREENSHOTS) await page.screenshot({path: `${process.env.SCREENSHOTS}/choice.png`})
+
+    await page.click('#choose-create')
+    await row(identifier).locator('.install-status[lang=en]').waitFor()
+    assert.equal(await row(identifier).locator('.install-status[lang=en]').innerText(), 'waiting for the entity to install it')
+    assert.equal(await row(identifier).locator('td.config a[lang=en]').count(), 2)
+    if (process.env.SCREENSHOTS) await page.screenshot({path: `${process.env.SCREENSHOTS}/list.png`})
+  })
+
+  it('adds an entity that signs its own without asking, and shows no "get" link', {skip}, async () => {
+    const identifier = 'https://own.example'
+    await registry.serve(identifier, signEntityConfiguration(identifier, makeKey('own')))
+    await page.click('#add-btn')
+    assert.equal(await page.isVisible('#signer-choice'), false)
+    await page.fill('#identifier', identifier)
+    await page.fill('#display-name', 'Own')
+    await page.press('#display-name', 'Tab')
+    await page.click('#submit')
+    await row(identifier).waitFor()
+    assert.deepEqual(await row(identifier).locator('td.config a[lang=en]').allInnerTexts(), ['target'])
   })
 
   it('raises no errors on the page', {skip}, () => {

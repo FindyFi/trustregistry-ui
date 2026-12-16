@@ -4,10 +4,11 @@ import {mkdtemp, rm, symlink, writeFile} from 'node:fs/promises'
 import {createServer} from 'node:net'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
-import {fileURLToPath} from 'node:url'
+import {fileURLToPath, pathToFileURL} from 'node:url'
 import Database from 'better-sqlite3'
 
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const FAKE_WEB = ['--import', pathToFileURL(path.join(REPO, 'test', 'fake-web.mjs')).href]
 
 function waitForExit(child) {
   return child.exitCode !== null ? Promise.resolve() : new Promise(resolve => child.once('exit', resolve))
@@ -23,6 +24,12 @@ export async function startFakeRegistry() {
   return {
     url,
     state: async () => (await fetch(`${url}/_state`)).json(),
+    // sets the Entity Configuration that an entity serves; null removes it
+    serve: async (identifier, jwt) => {
+      const {host, pathname} = new URL(identifier)
+      const page = `${host}${pathname.replace(/\/$/, '')}/.well-known/openid-federation`
+      await fetch(`${url}/_web/${page}`, {method: 'PUT', body: jwt ?? ''})
+    },
     stop: async () => { child.kill(); await waitForExit(child) },
   }
 }
@@ -54,11 +61,12 @@ export function appEnv(dir, registryUrl, port) {
     DB_PATH: path.join(dir, 'test.db'),
     PORT: String(port),
     SESSION_SECRET: 'test',
+    FAKE_WEB_URL: registryUrl,
   }
 }
 
 export function runScript(dir, env, script, args = []) {
-  const result = spawnSync(process.execPath, [path.join(REPO, script), ...args], {cwd: dir, env, encoding: 'utf8'})
+  const result = spawnSync(process.execPath, [...FAKE_WEB, path.join(REPO, script), ...args], {cwd: dir, env, encoding: 'utf8'})
   return {code: result.status, output: result.stdout + result.stderr}
 }
 
@@ -71,7 +79,7 @@ export function addUser(dir, env, username, password, {tenant, admin} = {}) {
 }
 
 export async function startApp(dir, env) {
-  const child = spawn(process.execPath, [path.join(REPO, 'index.js')], {cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe']})
+  const child = spawn(process.execPath, [...FAKE_WEB, path.join(REPO, 'index.js')], {cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe']})
   let output = ''
   child.stdout.on('data', data => { output += data })
   child.stderr.on('data', data => { output += data })

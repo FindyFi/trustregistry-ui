@@ -1,8 +1,10 @@
 // In-memory stand-in for the Trust Registry admin API: only the endpoints this UI uses.
 // Usage: node test/fake-registry.mjs [port]   (port 0 = any free port; prints {"port": n})
 // POST /_fail-publish/<id> makes publishing that subordinate's statement fail once.
-// GET /_state returns the subordinates' stored metadata and how often each statement was published.
+// PUT /_web/<host>/<path> sets what https://<host>/<path> serves; see fake-web.mjs. An empty body removes it.
+// GET /_state returns the accounts and the subordinates' stored metadata and how often each statement was published.
 import http from 'node:http'
+import {makeKey, signEntityConfiguration} from './entity-configurations.mjs'
 
 let nextId = 100
 const id = () => String(nextId++)
@@ -12,6 +14,8 @@ const accountData = {root: {metadata: [], hints: [], keys: []}}
 const subordinates = []            // {id, identifier}
 const subData = {}                 // subordinate id -> {metadata: [], keys: []}
 const published = {}               // subordinate id -> number of publishes
+const web = new Map()             // host/path -> body, what the entities serve
+const privateKeys = {}            // kid -> {publicJwk, privateJwk} of the keys the registry holds
 const failPublish = new Set()      // subordinate ids whose next publish fails
 
 // Subordinates as older versions of the UI left them: with a "roles" entry in the statement.
@@ -53,7 +57,21 @@ const server = http.createServer(async (req, res) => {
   const m = req.method
 
   if (path[0] === 'token') return send(res, 200, {access_token: 'test-token', expires_in: 300})
-  if (path[0] === '_state') return send(res, 200, {published, subData})
+  if (path[0] === '_state') return send(res, 200, {published, subData, accounts, accountData})
+  if (path[0] === '_web') {
+    const page = url.pathname.slice('/_web/'.length)
+    if (m === 'PUT') {
+      if (raw) web.set(page, raw)
+      else web.delete(page)
+      return send(res, 200, {ok: true})
+    }
+    // the registry's public server: the Entity Configurations it has published for its accounts
+    const account = /^ta\.example\/([^/]+)\/\.well-known\/openid-federation$/.exec(page)?.[1]
+    const body = account ? accountData[account]?.published : web.get(page)
+    if (!body) return send(res, 404, {error: 'not found'})
+    res.writeHead(200, {'Content-Type': 'application/entity-statement+jwt'})
+    return res.end(body)
+  }
   if (path[0] === '_fail-publish') { failPublish.add(path[1]); return send(res, 200, {ok: true}) }
   if (path[0] === 'accounts') {
     if (m === 'GET') return send(res, 200, {accounts})
@@ -69,12 +87,24 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, {ok: true})
     }
   }
-  if (!acc && ['keys', 'metadata', 'authority-hints'].includes(path[0])) return send(res, 404, {error: 'no such account'})
+  if (!acc && ['keys', 'metadata', 'authority-hints', 'entity-statement'].includes(path[0])) return send(res, 404, {error: 'no such account'})
   if (path[0] === 'keys') {
     if (m === 'GET') return send(res, 200, {jwks: acc.keys})
-    const k = {kty: 'EC', crv: 'P-256', x: 'rx', y: 'ry', kid: id(), alg: 'ES256', use: 'sig', kmsKeyRef: body.kmsKeyRef}
+    const pair = makeKey('r' + id())
+    const k = {...pair.publicJwk, kmsKeyRef: body.kmsKeyRef}
+    privateKeys[k.kid] = pair
     acc.keys.push(k)
     return send(res, 200, k)
+  }
+  if (path[0] === 'entity-statement' && m === 'POST') {
+    const {identifier} = accounts.find(a => a.username === user)
+    acc.published = signEntityConfiguration(identifier, privateKeys[body.kid], {
+      keys: acc.keys.map(({kmsKeyRef, ...jwk}) => jwk),
+      metadata: Object.fromEntries(acc.metadata.map(e => [e.key, e.metadata])),
+      authority_hints: acc.hints.map(h => h.identifier),
+    })
+    res.writeHead(200, {'Content-Type': 'application/entity-statement+jwt'})
+    return res.end(acc.published)
   }
   if (path[0] === 'metadata') {
     if (m === 'GET') return send(res, 200, {metadata: acc.metadata})

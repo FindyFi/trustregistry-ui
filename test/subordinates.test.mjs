@@ -4,6 +4,7 @@ import {existsSync} from 'node:fs'
 import {readFile, readdir, writeFile} from 'node:fs/promises'
 import path from 'node:path'
 import {after, before, describe, it} from 'node:test'
+import {makeKey, signEntityConfiguration} from './entity-configurations.mjs'
 import {Client, addUser, appEnv, dbRows, freePort, makeWorkDir, runScript, startApp, startFakeRegistry} from './helpers.mjs'
 
 const subordinatesRow = (dir, id) =>
@@ -24,6 +25,9 @@ describe('subordinates table', () => {
     addUser(work.dir, env, 'admin', 'adminpass1', {admin: true})
     addUser(work.dir, env, 'tonttu', 'testpass1', {tenant: 't1'})
     addUser(work.dir, env, 'other', 'testpass2', {tenant: 't2'})
+    for (const identifier of ['https://new.example', 'https://legacy.example']) {
+      await registry.serve(identifier, signEntityConfiguration(identifier, makeKey('own')))
+    }
     app = await startApp(work.dir, env)
     admin = await new Client(app.url).login('admin', 'adminpass1')
     tonttu = await new Client(app.url).login('tonttu', 'testpass1')
@@ -118,12 +122,10 @@ describe('subordinates table', () => {
     assert.deepEqual(subordinatesRow(work.dir, newId), {tenant: null, entity_types: '[]'})
   })
 
-  it('moves the info along when the identifier changes', async () => {
+  it("doesn't change an identifier", async () => {
     const resp = await tonttu.put(`/api/subordinates/${legacyId}`, subordinate({identifier: 'https://legacy2.example', entity_types: ['oauth_resource']}))
-    assert.equal(resp.status, 200, JSON.stringify(resp.json))
-    const movedId = resp.json['New subordinate'].id
-    assert.deepEqual(subordinatesRow(work.dir, movedId), {tenant: 't1', entity_types: '["oauth_resource"]'})
-    assert.equal(subordinatesRow(work.dir, legacyId), undefined)
+    assert.equal(resp.status, 400, JSON.stringify(resp.json))
+    assert.deepEqual(subordinatesRow(work.dir, legacyId), {tenant: 't1', entity_types: '["openid_credential_issuer"]'})
   })
 
   it('deletes the info with the subordinate', async () => {

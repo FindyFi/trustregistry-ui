@@ -6,10 +6,11 @@ import rateLimit from 'express-rate-limit'
 import bcrypt from 'bcryptjs'
 import {Admin} from '@findyfi/trustregistry-admin'
 import {db, initDb} from './db.js'
+import {fetchEntityConfiguration, fetchPublished, parseEntityConfiguration, sameContent, shareKey} from './lib/entity-configuration.js'
 import {safeFetch, isHttpsUrl, UnsafeUrlError} from './lib/safe-fetch.js'
 import {
   allSubordinateInfo, subordinateInfo, subordinateTenant, subordinateTenants, updateSubordinateInfo,
-  moveSubordinateInfo, deleteSubordinateInfo, parseEntityTypes, entityTypesFromRoles,
+  deleteSubordinateInfo, parseEntityTypes, entityTypesFromRoles,
 } from './lib/subordinate-info.js'
 
 const apiUrl = process.env.API_URL
@@ -19,8 +20,8 @@ const clientId = process.env.CLIENT_ID
 const clientSecret = process.env.CLIENT_SECRET
 const port = process.env.PORT || 3000
 
-if (!apiUrl || !authUrl || !clientId || !clientSecret) {
-  console.error('Missing one of the required environment variables: API_URL, AUTH_URL, CLIENT_ID, CLIENT_SECRET')
+if (!apiUrl || !publicUrl || !authUrl || !clientId || !clientSecret) {
+  console.error('Missing one of the required environment variables: API_URL, PUBLIC_URL, AUTH_URL, CLIENT_ID, CLIENT_SECRET')
   process.exit(1)
 }
 
@@ -301,6 +302,8 @@ app.get('/api/tenants', requireAdmin, async (req, res) => {
   }
 })
 
+// Downloads the Entity Configuration that the registry has published for an entity it signs for.
+// Saving the subordinate is what publishes a new one.
 app.get('/api/configuration/:id', async (req, res) => {
   const subId = req.params.id
   try {
@@ -315,28 +318,12 @@ app.get('/api/configuration/:id', async (req, res) => {
       res.status(404).json({error: `Account with identifier ${subId} not found`})
       return
     }
-    if (acc.username === 'root') { acc.username = null}
-    let key = null
-    const keys = await oidf.getKeys(acc.username)
-    // console.log(JSON.stringify(keys, null, 1))
-    for (const k of keys) {
-      if (k.kmsKeyRef && k.kid && k.use == 'sig' && k.alg == 'ES256') {
-        key = k
-        break
-      }
+    const published = await fetchPublished(publicUrl, accountName(acc))
+    if (!published) {
+      return res.status(404).json({error: `The registry has not published an Entity Configuration for ${subId}`})
     }
-    if (!key) {
-      key = await oidf.createKey(randomUUID(), 'ES256', acc.username)
-      // console.log(JSON.stringify(key, null, 1))
-      // console.log('New key:', key)
-    }
-    // const config = await oidf.getEntityConfiguration(subId)
-    const config = await oidf.getEntityConfiguration(acc.username)
-    // console.log('Entity configuration:', JSON.stringify(config, null, 1))
-    const result = await oidf.publishEntityConfiguration(key.kmsKeyRef, key.kid, false, acc.username)
-    // console.log('Published entity configuration:', result)
     res.header('Content-Type', 'application/entity-statement+jwt')
-    res.send(result)
+    res.send(published)
   } catch (e) {
     serverError(res, e)
   }
@@ -348,6 +335,7 @@ app.get('/api/subordinates', async (req, res) => {
     const infoOf = sub => info.get(String(sub.id)) || {tenant: null, entityTypes: null}
     const tenant = req.session.isAdmin ? (req.query.tenant || null) : req.session.tenantUsername
     let results = await oidf.getSubordinates()
+    const accounts = await oidf.accounts()
     if (tenant) {
       results = results.filter(sub => infoOf(sub).tenant === tenant)
     }
@@ -369,6 +357,7 @@ app.get('/api/subordinates', async (req, res) => {
         sub.jwks.push(entry.key)
       }
       sub.tenant = infoOf(sub).tenant
+      sub.registry_signed = await isRegistrySigned(accounts.find(acc => acc.identifier === sub.identifier), sub.jwks)
     }
     res.json(results)
   } catch (e) {
@@ -381,6 +370,27 @@ app.get('/api/subordinates/:id', async (req, res) => {
     if (!await canAccessSubordinate(req, req.params.id)) return res.status(403).json({error: 'Forbidden'})
     res.json(await oidf.getSubordinateStatement(req.params.id))
   } catch (e) {
+    serverError(res, e)
+  }
+})
+
+// For an entity whose Entity Configuration the registry signs: whether the entity serves the latest one
+app.get('/api/subordinates/:id/entity-configuration', async (req, res) => {
+  try {
+    if (!await canAccessSubordinate(req, req.params.id)) return res.status(403).json({error: 'Forbidden'})
+    const sub = await findSubordinateById(req.params.id)
+    if (!sub) return res.status(404).json({error: `Subordinate ${req.params.id} not found`})
+    const acc = await getAccountByIdentifier(oidf, sub.identifier)
+    if (!await isRegistrySigned(acc, await subordinateKeys(sub.id))) return res.json({registry_signed: false})
+    const jwt = await fetchPublished(publicUrl, accountName(acc))
+    if (!jwt) return res.json({registry_signed: true, published: false, installed: false})
+    const published = parseEntityConfiguration(jwt, sub.identifier)
+    const served = await fetchEntityConfiguration(sub.identifier)
+    const problem = served.missing || served.invalid || null
+    const installed = !problem && !published.invalid && sameContent(published.payload, served.payload)
+    res.json({registry_signed: true, published: true, installed, problem})
+  } catch (e) {
+    if (e instanceof UnsafeUrlError) return res.status(400).json({error: e.message})
     serverError(res, e)
   }
 })
@@ -414,37 +424,22 @@ app.post('/api/subordinates', async (req, res) => {
       return res.status(409).json({error: `${identifier} is already a subordinate. Use Edit to change it${where}.`})
     }
 
-    let acc = await getAccountByIdentifier(oidf, identifier)
-    if (acc && !req.session.isAdmin && await isTenantAccount(acc.username)) {
-      return res.status(403).json({error: 'Forbidden'})
-    }
-/*
-    if (acc && acc.username == name) {
-      results['Existing account'] = acc
-      results['Deleted authority hints'] = await deleteAuthorityHints(oidf, acc.username, null)
-      results['Deleted entity metadata'] = await deleteMetadata(oidf, acc.username, null)
-    }
-    else if (acc) {
-      results[`Deleted existing account with different name ${acc.username}`] = await oidf.deleteAccount(acc.username)
-      acc = null
-    }
-*/
-    if (acc) {
-      results['Existing account'] = acc
-      results['Deleted authority hints'] = await deleteAuthorityHints(oidf, acc.username, null)
-      results['Deleted entity metadata'] = await deleteMetadata(oidf, acc.username, null)
-    }
-    if (!acc) {
-      acc = await oidf.createAccount(randomUUID().replace(/-/g, ''), identifier)
-      results['New account'] = acc
-    }
+    const acc = await getAccountByIdentifier(oidf, identifier)
+    const signer = await chooseSigner(req, identifier, acc, json.entity_configuration)
+    if (signer.error) return res.status(signer.status).json({error: signer.error, code: signer.code})
 
-    if (!json.jwks?.length) {
-      json.jwks = await registryKeys(acc.username, results)
+    let keys, account
+    if (signer.registry) {
+      account = acc || await oidf.createAccount(randomUUID().replace(/-/g, ''), identifier)
+      results[acc ? 'Existing account' : 'New account'] = account
+      keys = await registryKeys(accountName(account), results)
+    } else {
+      // the entity signs its own Entity Configuration: no account, only its keys in our statement
+      keys = json.jwks?.length ? json.jwks : signer.keys
+      const ownKeyError = jwksError(keys)
+      if (ownKeyError) return res.status(422).json({error: ownKeyError})
     }
-
-    const hint = await oidf.addAuthorityHint(publicUrl, acc.username)
-    results['Added authority hint'] = hint
+    const signingKey = account ? await registrySigningKey(account, keys) : null
 
     const sub = await oidf.addSubordinate(identifier)
     results['New subordinate'] = sub
@@ -452,19 +447,20 @@ app.post('/api/subordinates', async (req, res) => {
     await updateSubordinateInfo(sub.id, {tenant, entityTypes: types.entityTypes ?? null})
     results['Tenant'] = tenant
     results['Entity types'] = types.entityTypes ?? null
-    const addResp = await addMetadata(oidf, json.metadata, acc.username, sub.id)
-    results['New account metadata'] = JSON.stringify(addResp, null, 1)
-    results[`Subordinate key sets:`] = await addSubordinateJWKS(oidf, sub.id, json.jwks)
+    results['New subordinate metadata'] = await addSubordinateMetadata(oidf, json.metadata, sub.id)
+    results[`Subordinate key sets:`] = await addSubordinateJWKS(oidf, sub.id, keys)
+    if (account) results['Published entity configuration'] = await updateEntityConfiguration(account, json.metadata, signingKey)
     results['Published subordinate metadata'] = await oidf.publishSubordinateStatement(sub.id)
     res.json(results)
   } catch (e) {
+    if (e instanceof UnsafeUrlError) return res.status(400).json({error: e.message})
     serverError(res, e)
   }
 })
 
 app.put('/api/subordinates/:id', async (req, res) => {
   try {
-    let subId = req.params.id
+    const subId = req.params.id
     const json = req.body
     // console.log(`modifying the subordinate ${subId}`, JSON.stringify(json, null, 1))
     const results = {}
@@ -485,45 +481,21 @@ app.put('/api/subordinates/:id', async (req, res) => {
       if (roles) types.entityTypes = entityTypesFromRoles(roles.metadata)
     }
     compactFederationEntity(json.metadata)
-    if (json.identifier !== existing.identifier && !req.session.isAdmin) {
-      // Changing the identifier must not let a tenant user take over another entity's account
-      const other = await findSubordinateByIdentifier(json.identifier)
-      const otherAcc = await getAccountByIdentifier(oidf, json.identifier)
-      if ((other && !await canAccessSubordinate(req, other.id)) ||
-          (otherAcc && !other && await isTenantAccount(otherAcc.username))) {
-        return res.status(403).json({error: 'Forbidden'})
-      }
+    if (json.identifier !== existing.identifier) {
+      return res.status(400).json({error: 'The identifier can\'t be changed. Add the new identifier as a subordinate and delete the old one.'})
     }
-    let acc = await getAccountByIdentifier(oidf, json.identifier)
-    console.log('Existing account for identifier', json.identifier, acc)
-    if (!acc) {
-/*
-      // identifier has been changed, so we need to delete the old account and create a new one
-      const name = json.name || json.metadata?.federation_entity?.organization_name
-      if (!name) {
-        throw new Error('name is required in the request body to create a new account')
-      }
-      results['Deleted old account'] = await oidf.deleteAccount(name)
-      acc = await oidf.createAccount(name, json.identifier)
-*/
-      acc = await oidf.createAccount(randomUUID().replace(/-/g, ''), json.identifier)
-      results['Created new account'] = acc
-      const sub = await oidf.addSubordinate(json.identifier)
-      results['New subordinate'] = sub
-      const oldSubId = subId
-      subId = sub.id
-      // console.log(acc)
-      results['Created new account'] = acc
-      await moveSubordinateInfo(oldSubId, subId)
+    // Publish the submitted keys; without any, keep the current ones
+    const oldKeys = await subordinateKeys(subId)
+    const keys = json.jwks?.length ? json.jwks : oldKeys
+    if (!keys.length) return res.status(400).json({error: 'jwks must have at least one key'})
+    const acc = await getAccountByIdentifier(oidf, existing.identifier)
+    const registrySigned = await isRegistrySigned(acc, keys)
+    if (!req.session.isAdmin && (registrySigned || await isRegistrySigned(acc, oldKeys))) {
+      return res.status(403).json({error: 'The registry signs this entity\'s Entity Configuration, so only administrators can change it'})
     }
-    // else if (subId != acc.id) {
-    //   subId = acc.id
-    // }
-    results['Deleted entity metadata'] = await deleteMetadata(oidf, acc.username, subId)
-    // results['Deleted subordinate JWKS'] = await oidf.deleteSubordinateJWKS(subId)
-    // Same rule as POST: publish the submitted keys (for a self-hosted entity, the jwks of its
-    // Entity Configuration); only an entity without keys gets the registry-hosted ones.
-    const keys = json.jwks?.length ? json.jwks : await registryKeys(acc.username, results)
+    // chosen before anything is deleted, since it fails if there is no usable key
+    const signingKey = registrySigned ? await registrySigningKey(acc, keys) : null
+    results['Deleted subordinate metadata'] = await deleteSubordinateMetadata(oidf, subId)
     results['Deleted subordinate JWKS'] = await deleteSubordinateKeySets(oidf, subId)
     results['Subordinate key sets'] = await addSubordinateJWKS(oidf, subId, keys)
 
@@ -532,13 +504,10 @@ app.put('/api/subordinates/:id', async (req, res) => {
       await updateSubordinateInfo(subId, {entityTypes: types.entityTypes})
       results['Entity types'] = types.entityTypes
     }
-    const addResp = await addMetadata(oidf, json.metadata, acc.username, subId)
-    results['New account metadata'] = JSON.stringify(addResp, null, 1)
-    const existingHints = await oidf.getAuthorityHints(acc.username)
-    for (const hint of existingHints) {
-      results['Deleted existing authority hint'] = await oidf.deleteAuthorityHint(hint.id, acc.username)
+    results['New subordinate metadata'] = await addSubordinateMetadata(oidf, json.metadata, subId)
+    if (registrySigned) {
+      results['Published entity configuration'] = await updateEntityConfiguration(acc, json.metadata, signingKey)
     }
-    results['Added authority hint'] = await oidf.addAuthorityHint(publicUrl, acc.username)
     if (req.session.isAdmin && 'tenant' in json) {
       // admins can move a subordinate to another tenant; an empty value removes it from any tenant
       const tenant = tenantName(json.tenant)
@@ -565,12 +534,9 @@ app.delete('/api/subordinates/:id', async (req, res) => {
       results['Kept tenant account'] = acc.username
     }
     else if (acc) {
-      results['Deleted authority hints'] = await deleteAuthorityHints(oidf, acc.username, null)
-      results['Deleted entity metadata'] = await deleteMetadata(oidf, acc.username, null)
+      results['Deleted authority hints'] = await deleteAuthorityHints(oidf, acc.username)
+      results['Deleted entity metadata'] = await deleteMetadata(oidf, acc.username)
       results['Deleted account'] = await oidf.deleteAccount(acc.username)
-    }
-    else {
-      console.warn(`No account found for identifier ${sub.identifier}`)
     }
     results['Deleted subordinate'] = await oidf.deleteSubordinate(req.params.id)
     await deleteSubordinateInfo(sub.id)
@@ -658,8 +624,78 @@ async function getAccountByIdentifier(oidf, identifier) {
   return null
 }
 
-// Keys the registry holds for an account it publishes the Entity Configuration for;
-// creates one if there are none yet.
+// The username to use in requests about an account; the root account is the default
+const accountName = acc => acc.username === 'root' ? null : acc.username
+
+// The keys in a subordinate's statement
+async function subordinateKeys(subId) {
+  return (await oidf.getSubordinateJWKS(subId)).map(entry => entry.key)
+}
+
+// Whether the registry signs the Entity Configuration of the entity with these keys in its
+// statement, i.e. holds one of them in the entity's account. An account alone doesn't tell:
+// older versions created one for every subordinate.
+async function isRegistrySigned(acc, keys) {
+  return !!acc && shareKey(await oidf.getKeys(accountName(acc)), keys)
+}
+
+// Decides who signs the Entity Configuration of an entity that is being added (design note, 5.10).
+// choice is the administrator's answer when that isn't clear: "create" has the registry sign one,
+// "own" trusts the entity's own key although the registry has keys for it too.
+// Returns {registry: true}, {keys} (the entity's own), or {status, error, code}.
+async function chooseSigner(req, identifier, acc, choice) {
+  const adminOnly = {status: 403, error: 'Only administrators can have the registry sign an Entity Configuration'}
+  if (choice === 'create' && !req.session.isAdmin) return adminOnly
+  const config = await fetchEntityConfiguration(identifier)
+  if (config.invalid) {
+    return {status: 422, error: `The Entity Configuration of ${identifier} is not valid: ${config.invalid}.`}
+  }
+  if (config.missing) {
+    if (choice === 'create') return {registry: true}
+    return {
+      status: 422,
+      code: 'no_entity_configuration',
+      error: `No Entity Configuration was found: ${config.missing}. Check the identifier.`,
+    }
+  }
+  const registryJwks = acc ? await oidf.getKeys(accountName(acc)) : []
+  if (shareKey(registryJwks, [config.signer])) return req.session.isAdmin ? {registry: true} : adminOnly
+  if (registryJwks.length && !(choice === 'own' && req.session.isAdmin)) {
+    return {
+      status: 409,
+      code: 'signed_by_other_key',
+      error: `The registry has keys for ${identifier} (${registryJwks.map(key => key.kid).join(', ')}), ` +
+        `but its Entity Configuration is signed by another key (${config.signer.kid}). It may have started signing for itself.`,
+    }
+  }
+  return {keys: config.payload.jwks.keys}
+}
+
+// The registry's key to sign an entity's Entity Configuration with. It must be one of keys, those in
+// the entity's Subordinate Statement.
+async function registrySigningKey(acc, keys) {
+  const username = accountName(acc)
+  const candidates = (await oidf.getKeys(username))
+    .filter(key => key.kmsKeyRef && key.kid && key.use === 'sig' && key.alg === 'ES256' && shareKey([key], keys))
+  // keep using the same key as long as it is in the statement
+  const published = await fetchPublished(publicUrl, username)
+  const currentKid = published ? parseEntityConfiguration(published, acc.identifier).header?.kid : null
+  const key = candidates.find(candidate => candidate.kid === currentKid) || candidates[0]
+  if (!key) throw new Error('The registry has no signing key for this entity that is in its Subordinate Statement')
+  return key
+}
+
+// Replaces the metadata of an account whose Entity Configuration the registry signs, and publishes a new one
+async function updateEntityConfiguration(acc, metadata, key) {
+  const username = accountName(acc)
+  await deleteMetadata(oidf, username)
+  await addMetadata(oidf, metadata, username)
+  await deleteAuthorityHints(oidf, username)
+  await oidf.addAuthorityHint(publicUrl, username)
+  return oidf.publishEntityConfiguration(key.kmsKeyRef, key.kid, false, username)
+}
+
+// Keys the registry holds for an account; creates one if there are none yet.
 async function registryKeys(username, results) {
   const keys = await oidf.getKeys(username)
   if (keys?.length) return keys
@@ -742,37 +778,44 @@ function trimStrings(value) {
   return value
 }
 
-async function addMetadata(oidf, metadata, name, subId) {
+const metadataEntries = metadata =>
+  Object.entries(metadata || {}).map(([key, value]) => ({key, metadata: trimStrings(value)}))
+
+// Account metadata is published in the Entity Configuration that the registry signs
+async function addMetadata(oidf, metadata, name) {
   const results = {}
-  for (const key in metadata) {
-    const entry = {
-      key: key,
-      metadata: trimStrings(metadata[key])
-    }
-    results[key] = await oidf.createMetadata(entry, name)
-    if (subId) {
-      results[`Sub ${key}`] = await oidf.addSubordinateMetadata(subId, entry)
-    }
+  for (const entry of metadataEntries(metadata)) {
+    results[entry.key] = await oidf.createMetadata(entry, name)
   }
   return results
 }
 
-async function deleteMetadata(oidf, name, subId=null) {
+// Subordinate metadata is published in the Subordinate Statement
+async function addSubordinateMetadata(oidf, metadata, subId) {
   const results = {}
-  const metadata = await oidf.getMetadata(name)
-  for (const md of metadata) {
+  for (const entry of metadataEntries(metadata)) {
+    results[entry.key] = await oidf.addSubordinateMetadata(subId, entry)
+  }
+  return results
+}
+
+async function deleteMetadata(oidf, name) {
+  const results = {}
+  for (const md of await oidf.getMetadata(name)) {
     results[md.key] = await oidf.deleteMetadataEntry(md.id, name)
   }
-  if (subId) {
-    const subMetadata = await oidf.getSubordinateMetadata(subId)
-    for (const md of subMetadata) {
-      results[`Sub ${md.key}`] = await oidf.deleteSubordinateMetadataEntry(subId, md.id)
-    }
+  return results
+}
+
+async function deleteSubordinateMetadata(oidf, subId) {
+  const results = {}
+  for (const md of await oidf.getSubordinateMetadata(subId)) {
+    results[md.key] = await oidf.deleteSubordinateMetadataEntry(subId, md.id)
   }
   return results
 }
 
-async function deleteAuthorityHints(oidf, name, subId=null) {
+async function deleteAuthorityHints(oidf, name) {
   const results = {}
   const hints = await oidf.getAuthorityHints(name)
   for (const hint of hints) {

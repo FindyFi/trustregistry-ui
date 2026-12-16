@@ -44,6 +44,18 @@
     "unavailable": {
         "fi": "ei saatavilla"
     },
+    "Create an Entity Configuration for this entity": {
+        "fi": "Luo jäsenelle Entity Configuration"
+    },
+    "Use the entity's own keys": {
+        "fi": "Käytä jäsenen omia avaimia"
+    },
+    "waiting for the entity to install it": {
+        "fi": "odottaa, että jäsen ottaa sen käyttöön"
+    },
+    "not published: edit and save": {
+        "fi": "ei julkaistu: muokkaa ja tallenna"
+    },
     "Add subordinate": {
         "fi": "Lisää jäsen"
     },

@@ -233,7 +233,12 @@
      </div>
     </fieldset>
    </div>
-   <p id="add-error" class="error" hidden></p>
+   <p id="add-error" class="error drawer-error" hidden></p>
+   <!-- the administrator's choices when it isn't clear who signs the Entity Configuration -->
+   <div id="signer-choice" class="signer-choice" hidden>
+    <button type="button" id="choose-create" class="btn btn-outline" data-choice="create" hidden><span lang="en">Create an Entity Configuration for this entity</span></button>
+    <button type="button" id="choose-own" class="btn btn-outline" data-choice="own" hidden><span lang="en">Use the entity's own keys</span></button>
+   </div>
    <div class="drawer-footer">
     <button type="submit" id="submit" class="btn btn-primary">
      <span class="spinner" id="submit-spinner" hidden></span>
@@ -487,6 +492,7 @@
       addForm.reset()
       updateFederationEntity()
       addError.hidden = true
+      showSignerChoice(null)
     }
 
     closeDrawerBtn.onclick = closeDrawer
@@ -599,9 +605,28 @@
     const addError = document.getElementById('add-error')
     const submitSpinner = document.getElementById('submit-spinner')
 
-    addForm.onsubmit = async function (e) {
+    const signerChoice = document.getElementById('signer-choice')
+    const chooseCreate = document.getElementById('choose-create')
+    const chooseOwn = document.getElementById('choose-own')
+    // shows the choice that answers the server's error code, if any; only administrators can choose
+    function showSignerChoice(code) {
+      const isAdmin = !!currentUser?.isAdmin
+      chooseCreate.hidden = !isAdmin || code !== 'no_entity_configuration'
+      chooseOwn.hidden = !isAdmin || code !== 'signed_by_other_key'
+      signerChoice.hidden = chooseCreate.hidden && chooseOwn.hidden
+    }
+    chooseCreate.onclick = chooseOwn.onclick = function () {
+      if (addForm.reportValidity()) saveSubordinate(this.dataset.choice)
+    }
+
+    addForm.onsubmit = function (e) {
       e.preventDefault()
+      saveSubordinate()
+    }
+
+    async function saveSubordinate(entityConfiguration) {
       addError.hidden = true
+      showSignerChoice(null)
       // which metadata this UI fetches and checks for the entity; kept in this UI's database, not published
       const entityTypes = [...addForm.querySelectorAll('input[name="metadatakey"]:checked')].map(box => box.value)
       let addUrl = './api/subordinates'
@@ -609,10 +634,11 @@
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
-          identifier: this.identifier.value.trim(),
+          identifier: addForm.identifier.value.trim(),
           entity_types: entityTypes,
-          jwks: JSON.parse(this.jwks.value),
-          metadata: JSON.parse(this.metadata.value)
+          jwks: JSON.parse(addForm.jwks.value),
+          metadata: JSON.parse(addForm.metadata.value),
+          entity_configuration: entityConfiguration
         })
       }
       if (hiddenId.value) {
@@ -637,6 +663,7 @@
           try {
             const err = await resp.json()
             message = err.error || message
+            showSignerChoice(err.code)
           } catch (e) {
             console.error(e)
           }
@@ -699,7 +726,29 @@
       // show the rows right away; each statement cell is filled in when its statement arrives
       const rows = subordinates.map((sub, i) => buildRow(sub, i + 1))
       list.replaceChildren(...rows)
-      subordinates.forEach((sub, i) => loadStatement(sub, rows[i].querySelector('td.statement')))
+      subordinates.forEach((sub, i) => {
+        loadStatement(sub, rows[i].querySelector('td.statement'))
+        if (sub.registry_signed) loadInstallStatus(sub, rows[i].querySelector('td.config'))
+      })
+    }
+
+    // The registry signs this entity's Entity Configuration, but the entity serves a copy of it:
+    // tells when that copy is not the latest one
+    async function loadInstallStatus(subordinate, cell) {
+      let status
+      try {
+        status = await load(`./api/subordinates/${encodeURIComponent(subordinate.id)}/entity-configuration`)
+      } catch (e) {
+        console.error(`Failed to check the Entity Configuration of ${subordinate.identifier}`, e)
+        return
+      }
+      if (!status || status.installed) return
+      const note = document.createElement('div')
+      note.className = 'install-status'
+      note.lang = 'en'
+      note.textContent = status.published ? 'waiting for the entity to install it' : 'not published: edit and save'
+      if (status.problem) note.title = status.problem
+      cell.appendChild(note)
     }
 
     async function loadStatement(subordinate, cell) {
@@ -748,18 +797,21 @@
 
         const conf = document.createElement('td')
         conf.className = 'config'
-        const ca = document.createElement('a')
-        ca.href = './api/configuration/' + encodeURIComponent(subordinate.identifier)
-        ca.lang = 'en'
-        ca.textContent = 'get'
-        conf.appendChild(ca)
+        // only for entities whose Entity Configuration the registry signs: the others have just their own
+        if (subordinate.registry_signed) {
+          const ca = document.createElement('a')
+          ca.href = './api/configuration/' + encodeURIComponent(subordinate.identifier)
+          ca.lang = 'en'
+          ca.textContent = 'get'
+          conf.appendChild(ca)
+          conf.appendChild(document.createTextNode(' '))
+        }
         const ta = document.createElement('a')
         if (/^https:\/\//i.test(subordinate.identifier)) {
           ta.href = subordinate.identifier.replace(/\/$/, '') + '/.well-known/openid-federation'
         }
         ta.lang = 'en'
         ta.textContent = 'target'
-        conf.appendChild(document.createTextNode(' '))
         conf.appendChild(ta)
         tr.appendChild(conf)
 
