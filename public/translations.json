@@ -56,6 +56,36 @@
     "not published: edit and save": {
         "fi": "ei julkaistu: muokkaa ja tallenna"
     },
+    "Our statement overrides these values for everyone who uses it. The rest comes from the entity's own Entity Configuration.": {
+        "fi": "Lausuntomme korvaa nämä arvot kaikille sen käyttäjille. Muut tiedot tulevat jäsenen omasta Entity Configurationista."
+    },
+    "Saving removes these old copies from our statement:": {
+        "fi": "Tallennus poistaa lausunnostamme nämä vanhat kopiot:"
+    },
+    "could not be checked": {
+        "fi": "ei voitu tarkistaa"
+    },
+    "is not in its Entity Configuration": {
+        "fi": "puuttuu sen Entity Configurationista"
+    },
+    "is in its Entity Configuration; nothing to compare it with": {
+        "fi": "on sen Entity Configurationissa; ei vertailukohtaa"
+    },
+    "matches its Entity Configuration": {
+        "fi": "vastaa sen Entity Configurationia"
+    },
+    "differs from its Entity Configuration:": {
+        "fi": "poikkeaa sen Entity Configurationista:"
+    },
+    "only in the Entity Configuration": {
+        "fi": "vain Entity Configurationissa"
+    },
+    "only at .well-known": {
+        "fi": "vain .well-known-osoitteessa"
+    },
+    "different values": {
+        "fi": "eri arvot"
+    },
     "Add subordinate": {
         "fi": "Lisää jäsen"
     },

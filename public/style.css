@@ -608,6 +608,28 @@ thead th.col-admin, td.admin { text-align: center; }
   color: var(--color-error);
 }
 
+/* the form for an entity that signs its own Entity Configuration has only the asserted parameters */
+#add.own-signed .registry-only, #add:not(.own-signed) .own-only {
+  display: none;
+}
+
+.metadata-checks, .metadata-checks ul {
+  font-size: 0.8125rem;
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+}
+.metadata-checks ul {
+  margin: 0 0 0.25rem 1rem;
+}
+.metadata-checks .differs > span {
+  color: var(--color-error);
+}
+
+#left-out-names {
+  overflow-wrap: anywhere;
+}
+
 .signer-choice {
   padding: 0 1.5rem 0.75rem;
 }

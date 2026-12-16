@@ -19,7 +19,7 @@ Auth Server (AUTH_URL)
 
 **Backend** (`index.js`) — Node.js/Express. Authenticates with the Trust Registry API using OAuth 2.0 client credentials, renewing the access token as needed, and exposes a REST API consumed by the frontend. Handles session-based user authentication backed by a local database.
 
-**Frontend** (`public/`) — Vanilla HTML/CSS/JS. No build step. Displays a table of subordinate entities with add/edit/delete actions and auto-populates metadata by fetching each entity's `.well-known` endpoints.
+**Frontend** (`public/`) — Vanilla HTML/CSS/JS. No build step. Displays a table of subordinate entities with add/edit/delete actions and fills in the form from the entity's Entity Configuration. Our statement carries only the parameters that the Trust Anchor asserts; the role chips show how the metadata the entity serves at `.well-known` differs from its Entity Configuration.
 
 **Database** (`db.js`) — Knex query builder with SQLite (development) or PostgreSQL (production). Stores this UI's own data: users, login sessions, and each subordinate's tenant and entity types. Everything the federation publishes lives in the Trust Registry API.
 

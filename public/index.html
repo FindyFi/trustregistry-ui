@@ -158,11 +158,11 @@
       <label for="display-name" lang="en" title="A human-readable name of the Entity to be presented to the End-User">Display Name</label>
       <input id="display-name" type="text" value="" title="A human-readable name of the Entity to be presented to the End-User">
      </div>
-     <div class="form-group">
+     <div class="form-group registry-only">
       <label for="description" lang="en" title="A human-readable brief description of this Entity presentable to the End-User">Description</label>
       <input id="description" type="text" value="" title="A human-readable brief description of this Entity presentable to the End-User">
      </div>
-     <div class="form-group">
+     <div class="form-group registry-only">
       <label for="logo" lang="en" title="A URL that points to the logo of this Entity. The file containing the logo SHOULD be published in a format that can be viewed via the web">Logo URI</label>
       <input id="logo" type="url" value="" title="A URL that points to the logo of this Entity. The file containing the logo SHOULD be published in a format that can be viewed via the web">
      </div>
@@ -174,11 +174,11 @@
       <label for="organization-uri" lang="en" title="URL of a Web page for the organization owning this Entity">Organization URI</label>
       <input id="organization-uri" type="url" value="" title="URL of a Web page for the organization owning this Entity">
      </div>
-     <div class="form-group">
+     <div class="form-group registry-only">
       <label for="information-uri" lang="en" title="URL for documentation of additional information about this Entity viewable by the End-User">Information URI</label>
       <input id="information-uri" type="url" value="" title="URL for documentation of additional information about this Entity viewable by the End-User">
      </div>
-     <div class="form-group">
+     <div class="form-group registry-only">
       <label for="keywords" lang="en" title="Comma-separated array with one or more strings representing search keywords, tags, categories, or labels that apply to this Entity">Keywords</label>
       <input id="keywords" type="text" value="" title="Comma-separated array with one or more strings representing search keywords, tags, categories, or labels that apply to this Entity">
      </div>
@@ -222,6 +222,7 @@
         <span class="role-chip" lang="en">Authorization Server</span>
        </label>
       </div>
+      <ul id="metadata-checks" class="metadata-checks" aria-live="polite"></ul>
      </div>
      <div class="form-group">
       <label for="jwks" lang="en">Keys</label>
@@ -229,7 +230,12 @@
      </div>
      <div class="form-group">
       <label for="metadata" lang="en">Metadata</label>
+      <p class="hint own-only" lang="en">Our statement overrides these values for everyone who uses it. The rest comes from the entity's own Entity Configuration.</p>
       <textarea id="metadata" rows="8">{}</textarea>
+      <div id="left-out" class="hint" hidden>
+       <span lang="en">Saving removes these old copies from our statement:</span>
+       <span id="left-out-names"></span>
+      </div>
      </div>
     </fieldset>
    </div>
@@ -293,13 +299,6 @@
   </form>
 
   <script>
-
-    const metadataMap = {
-      oauth_authorization_server: 'oauth-authorization-server',
-      openid_provider: 'openid-configuration',
-      openid_credential_issuer: 'openid-credential-issuer',
-      openid_credential_verifier: 'openid-credential-verifier'
-    }
 
     let selectedTenant = ''
     let isEditing = false
@@ -493,6 +492,15 @@
       updateFederationEntity()
       addError.hidden = true
       showSignerChoice(null)
+      lookup++
+      setOwnSigned(false)
+      showLeftOut([])
+    }
+
+    // What older versions copied into the statement, and saving removes
+    function showLeftOut(names) {
+      document.getElementById('left-out-names').textContent = (names || []).join(', ')
+      document.getElementById('left-out').hidden = !names?.length
     }
 
     closeDrawerBtn.onclick = closeDrawer
@@ -503,52 +511,132 @@
       closeUserDrawer()
     }
 
+    // Fills the form's fields from the metadata text; with keepTyped, only the empty ones
+    function fillFields(metadata, keepTyped) {
+      const entity = metadata?.federation_entity || {}
+      const list = value => Array.isArray(value) ? value.join(', ') : value
+      for (const [field, value] of [
+        [displayName, entity.display_name], [description, entity.description], [logo, entity.logo_uri],
+        [orgName, entity.organization_name], [orgUri, entity.organization_uri], [infoUri, entity.information_uri],
+        [keywords, list(entity.keywords)], [contact, list(entity.contacts)], [policy, entity.policy_uri],
+      ]) {
+        if (!keepTyped || !field.value) field.value = value || ''
+      }
+    }
+
+    // Whether the entity signs its own Entity Configuration. Then our statement carries only the
+    // parameters that the Trust Anchor asserts, and the chips only check the entity's metadata.
+    // Until that is known, the form has all the fields that the registry needs to create one.
+    function setOwnSigned(ownSigned) {
+      addForm.classList.toggle('own-signed', ownSigned)
+      metadataChecks.replaceChildren()
+    }
+    const isOwnSigned = () => addForm.classList.contains('own-signed')
+
+    let lookup = 0
     identifier.onchange = async function (e) {
       this.value = this.value.trim()
-      const confUrl = `./api/proxy/${encodeURIComponent(this.value.replace(/\/$/, '') + '/.well-known/openid-federation')}`
+      const request = ++lookup
+      setOwnSigned(false)
+      let config
       try {
-        const confResp = await fetch(confUrl, {headers: {Accept: 'application/json'}})
-        if (confResp.ok) {
-          const data = parseJwt(await confResp.text())
-          // The Subordinate Statement's jwks must be the entity's Federation Entity Keys
-          if (data.jwks) setJWKS(data.jwks.keys)
-          if (data.metadata) {
-            for (const key in data.metadata) setMetadata(key, data.metadata[key])
-            const fedEntity = data.metadata.federation_entity
-            if (fedEntity) {
-              displayName.value = displayName.value || fedEntity.display_name || ''
-              description.value = description.value || fedEntity.description || ''
-              logo.value = logo.value || fedEntity.logo_uri || ''
-              orgName.value = orgName.value || fedEntity.organization_name || ''
-              orgUri.value = orgUri.value || fedEntity.organization_uri || ''
-              infoUri.value = infoUri.value || fedEntity.information_uri || ''
-              keywords.value = keywords.value || fedEntity.keywords?.join(', ') || ''
-              contact.value = contact.value || fedEntity.contacts?.join(', ') || ''
-              policy.value = policy.value || fedEntity.policy_uri || ''
-            }
-          }
-        }
+        const resp = await fetch(`./api/entity-configuration/${encodeURIComponent(this.value)}`)
+        if (!resp.ok) return
+        config = await resp.json()
       } catch (e) {
         console.warn(e)
+        return
+      }
+      if (request !== lookup || !config.found) return
+      setOwnSigned(!config.registry_signed)
+      // The Subordinate Statement's jwks must be the entity's Federation Entity Keys
+      setJWKS(config.jwks)
+      addForm.metadata.value = JSON.stringify(config.metadata, null, 2) + '\n'
+      fillFields(config.metadata, true)
+      updateFederationEntity()
+      for (const box of boxes) {
+        box.checked = config.entity_types.includes(box.value)
+        if (box.checked && isOwnSigned()) checkMetadata(box)
       }
     }
 
     orgName.onchange = displayName.onchange = description.onchange = logo.onchange = orgUri.onchange = infoUri.onchange = keywords.onchange = contact.onchange = policy.onchange = updateFederationEntity
 
+    const metadataChecks = document.getElementById('metadata-checks')
     const boxes = addForm.querySelectorAll('input[name="metadatakey"]')
     for (const box of boxes) {
       box.onchange = async function (e) {
+        if (isOwnSigned()) {
+          if (this.checked) checkMetadata(this)
+          else document.getElementById(`check-${this.value}`)?.remove()
+          return
+        }
+        // The registry signs the Entity Configuration, so it needs the entity's protocol metadata
         if (this.checked) {
-          const url = `./api/getmetadata/${encodeURIComponent(metadataMap[this.value])}/${encodeURIComponent(this.form.identifier.value)}`
-          const resp = await fetch(url)
-          if (resp.ok) {
-            // Only the metadata: keys at its jwks_uri are protocol keys, not Federation Entity Keys,
-            // and must not end up in the Subordinate Statement's jwks.
-            setMetadata(this.value, await resp.json())
-          }
+          const resp = await fetch(`./api/well-known/${encodeURIComponent(this.value)}/${encodeURIComponent(identifier.value)}`)
+          // Only the metadata: keys at its jwks_uri are protocol keys, not Federation Entity Keys,
+          // and must not end up in the Subordinate Statement's jwks.
+          if (resp.ok) setMetadata(this.value, await resp.json())
         } else {
           deleteMetadata(this.value)
         }
+      }
+    }
+
+    function textSpan(text) {
+      const span = document.createElement('span')
+      span.lang = 'en'
+      span.textContent = text
+      return span
+    }
+
+    // Shows how the metadata the entity serves at .well-known differs from its Entity Configuration
+    async function checkMetadata(box) {
+      const type = box.value
+      document.getElementById(`check-${type}`)?.remove()
+      const item = document.createElement('li')
+      item.id = `check-${type}`
+      const name = document.createElement('code')
+      name.textContent = type
+      const spinner = document.createElement('span')
+      spinner.className = 'spinner spinner-dark'
+      item.append(name, ' ', spinner)
+      metadataChecks.append(item)
+      let result
+      try {
+        result = await load(`./api/check-metadata/${encodeURIComponent(type)}/${encodeURIComponent(identifier.value)}`)
+      } catch (e) {
+        result = {problem: e.message}
+      }
+      spinner.remove()
+      if (!result) return
+      if (result.problem) {
+        item.className = 'differs'
+        item.title = result.problem
+        item.append(textSpan('could not be checked'))
+      } else if (!result.in_entity_configuration) {
+        item.className = 'differs'
+        item.append(textSpan('is not in its Entity Configuration'))
+      } else if (!result.at_well_known) {
+        item.append(textSpan('is in its Entity Configuration; nothing to compare it with'))
+      } else if (!result.differences.length) {
+        item.append(textSpan('matches its Entity Configuration'))
+      } else {
+        item.className = 'differs'
+        item.append(textSpan('differs from its Entity Configuration:'))
+        const list = document.createElement('ul')
+        const show = value => value === undefined ? '-' : JSON.stringify(value, null, 1)
+        for (const difference of result.differences) {
+          const row = document.createElement('li')
+          const parameter = document.createElement('code')
+          parameter.textContent = difference.parameter
+          const where = !('well_known' in difference) ? 'only in the Entity Configuration'
+            : !('entity_configuration' in difference) ? 'only at .well-known' : 'different values'
+          row.append(parameter, ' ', textSpan(where))
+          row.title = `Entity Configuration: ${show(difference.entity_configuration)}\n.well-known: ${show(difference.well_known)}`
+          list.append(row)
+        }
+        item.append(list)
       }
     }
 
@@ -569,7 +657,12 @@
       for (const key in entity) {
         if (entity[key] === '' || (Array.isArray(entity[key]) && entity[key].length === 0)) delete entity[key]
       }
-      setMetadata('federation_entity', entity)
+      // keep what has no field of its own, e.g. display_name#fi
+      const fields = ['display_name', 'description', 'logo_uri', 'organization_name', 'organization_uri',
+        'information_uri', 'keywords', 'contacts', 'policy_uri']
+      const current = JSON.parse(addForm.metadata.value || '{}').federation_entity || {}
+      const others = Object.fromEntries(Object.entries(current).filter(([key]) => !fields.includes(key)))
+      setMetadata('federation_entity', {...entity, ...others})
     }
 
     function setMetadata(key, value) {
@@ -593,13 +686,6 @@
 
     function setJWKS(keys) {
       jwksInput.value = JSON.stringify(keys || [], null, 2) + '\n'
-    }
-
-    function parseJwt(token) {
-      const base64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
-      return JSON.parse(decodeURIComponent(window.atob(base64).split('').map(function (c) {
-        return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)
-      }).join('')))
     }
 
     const addError = document.getElementById('add-error')
@@ -837,21 +923,17 @@
           hiddenId.value = subordinate.id
           identifier.value = subordinate.identifier
           identifier.disabled = true
-          displayName.value = subordinate?.metadata?.federation_entity?.display_name || ''
-          description.value = subordinate?.metadata?.federation_entity?.description || ''
-          logo.value = subordinate?.metadata?.federation_entity?.logo_uri || ''
-          orgName.value = subordinate?.metadata?.federation_entity?.organization_name || ''
-          orgUri.value = subordinate?.metadata?.federation_entity?.organization_uri || ''
-          infoUri.value = subordinate?.metadata?.federation_entity?.information_uri || ''
-          keywords.value = subordinate?.metadata?.federation_entity?.keywords?.join(', ') || ''
-          contact.value = subordinate?.metadata?.federation_entity?.contacts?.join(', ') || ''
-          policy.value = subordinate?.metadata?.federation_entity?.policy_uri || ''
+          lookup++ // ignore a lookup that is still running for the add form
+          setOwnSigned(!subordinate.registry_signed)
+          fillFields(subordinate.metadata)
           subTenant.value = subordinate.tenant || ''
           for (const box of addForm.querySelectorAll('input[name="metadatakey"]')) {
             box.checked = (subordinate.entity_types || []).includes(box.value)
           }
           setJWKS(subordinate.jwks)
           addForm.metadata.value = JSON.stringify(subordinate.metadata || {}, null, 2) + '\n'
+          showLeftOut(subordinate.left_out)
+          if (isOwnSigned()) for (const box of boxes) if (box.checked) checkMetadata(box)
         }
         mod.appendChild(ea)
         tr.appendChild(mod)

@@ -8,6 +8,8 @@ Admin UI and Express backend for the OpenID Federation Trust Anchor `https://fin
 - `db.js`: Knex on SQLite or Postgres. Tables: `users`, `sessions`, and `subordinates` (each subordinate's tenant and entity types).
 - `lib/entity-configuration.js`: fetches and checks Entity Configurations, and tells whose key signed them.
 - `lib/safe-fetch.js`: fetches external URLs (https only, public addresses only).
+- `lib/statement-metadata.js`: the list of parameters that Subordinate Statements may carry.
+- `lib/well-known.js`: fetches an entity's protocol metadata and compares it with its Entity Configuration.
 - `lib/subordinate-info.js`: reads and writes the `subordinates` table.
 - `public/`: the frontend, with no build step. `index.html` has the JavaScript inline.
 - `scripts/`: `add-user.js`, and `migrate-roles.js` and `delete-unused-accounts.js` (dry runs unless `--apply`).
@@ -35,7 +37,7 @@ Read the design note before changing what goes into Subordinate Statements. In s
 
 - **Keys:** a Subordinate Statement's `jwks` is the entity's Federation Entity Keys, i.e. the `jwks` of its Entity Configuration. Never use keys from a protocol `jwks_uri`.
 - **Bookkeeping:** this UI's own data, such as tenants, entity types ("roles") and labels, never goes into anything the registry publishes. It belongs in the `subordinates` table.
-- **Metadata:** don't copy an entity's protocol metadata into its statement. Statement `metadata` overrides the entity's own values parameter by parameter, so copies go stale.
+- **Metadata:** don't copy an entity's protocol metadata into its statement. Statement `metadata` overrides the entity's own values parameter by parameter, so copies go stale. Only the parameters in `lib/statement-metadata.js` go in. For an entity the registry signs for, the full metadata goes into its account.
 - **Registry accounts:** an entity has one only if the registry signs its Entity Configuration. Never create one for an entity that signs its own. Only administrators can have the registry sign.
 - **No re-adding:** an existing subordinate is never added again. POST returns 409, because re-adding once wiped the account's metadata.
 

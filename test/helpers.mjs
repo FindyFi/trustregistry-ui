@@ -30,6 +30,8 @@ export async function startFakeRegistry() {
       const page = `${host}${pathname.replace(/\/$/, '')}/.well-known/openid-federation`
       await fetch(`${url}/_web/${page}`, {method: 'PUT', body: jwt ?? ''})
     },
+    // sets what any other https://*.example URL serves; null removes it
+    servePage: (page, body) => fetch(page.replace('https://', `${url}/_web/`), {method: 'PUT', body: body ?? ''}),
     stop: async () => { child.kill(); await waitForExit(child) },
   }
 }

@@ -93,12 +93,34 @@ describe('subordinate form', async () => {
 
   it('adds an entity that signs its own without asking, and shows no "get" link', {skip}, async () => {
     const identifier = 'https://own.example'
-    await registry.serve(identifier, signEntityConfiguration(identifier, makeKey('own')))
+    await registry.serve(identifier, signEntityConfiguration(identifier, makeKey('own'), {
+      metadata: {
+        federation_entity: {display_name: 'Own', 'display_name#fi': 'Oma', description: 'Not asserted'},
+        openid_credential_issuer: {display: [{name: 'Own'}], credential_endpoint: 'https://own.example/c'},
+      },
+    }))
+    await registry.servePage('https://own.example/.well-known/openid-credential-issuer', JSON.stringify({display: [{name: 'Own'}]}))
     await page.click('#add-btn')
     assert.equal(await page.isVisible('#signer-choice'), false)
+    assert.equal(await page.isVisible('#description'), true)
     await page.fill('#identifier', identifier)
-    await page.fill('#display-name', 'Own')
-    await page.press('#display-name', 'Tab')
+    await page.press('#identifier', 'Tab')
+    // the form is filled with what our statement asserts, and the issuer chip is ticked and checked
+    const check = page.locator('#check-openid_credential_issuer')
+    await check.locator('ul li').first().waitFor()
+    assert.match(await check.innerText(), /differs from its Entity Configuration:\s+credential_endpoint only in the Entity Configuration/)
+    assert.deepEqual(await checkedTypes(), ['openid_credential_issuer'])
+    assert.equal(await page.isVisible('#description'), false)
+    await page.fill('#org-name', 'Own Ltd')
+    await page.press('#org-name', 'Tab')
+    assert.deepEqual(JSON.parse(await page.inputValue('#metadata')), {
+      federation_entity: {display_name: 'Own', 'display_name#fi': 'Oma', organization_name: 'Own Ltd'},
+      openid_credential_issuer: {display: [{name: 'Own'}]},
+    })
+    if (process.env.SCREENSHOTS) {
+      await check.scrollIntoViewIfNeeded()
+      await page.screenshot({path: `${process.env.SCREENSHOTS}/check.png`})
+    }
     await page.click('#submit')
     await row(identifier).waitFor()
     assert.deepEqual(await row(identifier).locator('td.config a[lang=en]').allInnerTexts(), ['target'])

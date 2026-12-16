@@ -12,7 +12,7 @@ Out of scope: approving entities as issuers or verifiers. That will use Trust Ma
 | `jwks` | The subject's Federation Entity Keys | Unchanged, but checked before publishing and monitored afterwards | Now |
 | `metadata`, protocol types (`openid_credential_issuer`, `openid_provider`, …) | Full copies of the entity's metadata | Nothing | Now (UI change + migration) |
 | `metadata` (informational and user-facing parameters) | All the `federation_entity` form fields | Only parameters the Trust Anchor verifies, as its federation policy describes: `display_name`, `organization_name`, `organization_uri`, `policy_uri`, `contacts`; for verifiers also `client_name`, `logo_uri`, `tos_uri`, `policy_uri`; for issuers `display` (Q1) | Now |
-| `metadata.roles` | A made-up entity type | Removed; the entity types are kept in this UI's database | Done in this UI (merged); the migration runs after deployment |
+| `metadata.roles` | A made-up entity type | Removed; the entity types are kept in this UI's database | Done in this UI (merged); the migration was run on 16 December 2026 |
 | `metadata_policy` | Always `{}` | A federation-wide policy, only if the federation agrees on concrete requirements | After the server upgrade |
 | `metadata_policy_crit` | Always `{}`, which the spec doesn't allow | Omitted | After the server upgrade (Q5: no patch in the meantime) |
 | `constraints` | Not supported by the server | Not used; revisit if we admit Intermediates | After the server upgrade |
@@ -156,7 +156,7 @@ Options:
 
 - **a. Full copies (current).** Rejected. They freeze the entity's values and override them, and the measurements in section 3 show real stale overrides.
 - **b. Copies that a scheduled job keeps in sync.** Rejected. Each sync still copies whatever the entity serves, so the statement adds no assertion of the Trust Anchor's own. Between syncs, the overrides are stale. And it still blocks the entity from changing its own metadata.
-- **c. Nothing, unless the operator deliberately overrides a parameter (chosen).** The spec's example of a deliberate override is `policy_uri`. The UI should make an override an explicit act on a named parameter, not the default.
+- **c. Nothing, unless the operator deliberately overrides a parameter (chosen).** The spec's example of a deliberate override is `policy_uri`. The UI allows only the parameters in 5.3, listed in `lib/statement-metadata.js`. Overriding any other parameter means adding it there.
 
 Consequences:
 
@@ -197,7 +197,7 @@ Options considered:
 - **b. The parameters in the table above, as described in the federation policy (recommended).**
 - **c. Nothing.** This is the simplest option, but it gives up the identity assertion that adds value.
 
-With option b, the subordinate list takes its labels from the entity's own Entity Configuration, or from a label kept in this UI's database, instead of from the statement. For entities whose Entity Configuration the registry signs, all the form's fields still go into the account metadata, i.e. their Entity Configuration.
+With option b, the subordinate list can keep taking its labels from the statement's `display_name`, which every statement has. For entities whose Entity Configuration the registry signs, all the form's fields still go into the account metadata, i.e. their Entity Configuration.
 
 **Verifiers and issuers differ here:**
 
@@ -331,9 +331,9 @@ The subordinate list's "get" link downloads the published Entity Configuration, 
 
 1. **Entity types and tenants in this UI's database.** Done and merged to `main` on 16 December 2026. `scripts/migrate-roles.js --apply` was run in production the same day, and all 10 statements and their chains were verified.
 2. **Registry accounts only for the entities the registry signs for** (5.10). Implemented. An identifier can no longer be changed by editing: the entity is added again instead. After deploying it, delete the 7 unused accounts (Q2) with `node scripts/delete-unused-accounts.js`, then `--apply`.
-3. **Stop copying protocol metadata into statements:**
+3. **Stop copying protocol metadata into statements.** Implemented; published statements change when they are saved, or with the migration (5):
    - The role chips' fetch becomes a check that shows how the `.well-known` metadata differs from the Entity Configuration.
-   - Statements carry only the vetted `federation_entity` fields (5.3) and any explicit overrides.
+   - Statements carry only the parameters in 5.3. The server leaves out everything else, and the edit form lists the old copies that saving removes.
    - For entities with a registry account, the protocol metadata goes into the account metadata only.
 4. **Checks before publishing,** and a check report afterwards (5.1).
 5. **Migration of the 10 published statements.** Remove the protocol metadata copies and keep the vetted `federation_entity` fields. Like `migrate-roles.js`, it does a dry run first and changes things only with `--apply`. The stale overrides of the Shibboleth and Opintotodiste issuers were already removed (Q3). The migration removes the remaining copies, which currently have no effect, including hexaa's ineffective `oauth_authorization_server`.

@@ -7,7 +7,9 @@ import bcrypt from 'bcryptjs'
 import {Admin} from '@findyfi/trustregistry-admin'
 import {db, initDb} from './db.js'
 import {fetchEntityConfiguration, fetchPublished, parseEntityConfiguration, sameContent, shareKey} from './lib/entity-configuration.js'
-import {safeFetch, isHttpsUrl, UnsafeUrlError} from './lib/safe-fetch.js'
+import {isHttpsUrl, UnsafeUrlError} from './lib/safe-fetch.js'
+import {splitMetadata} from './lib/statement-metadata.js'
+import {fetchWellKnown, metadataDifferences} from './lib/well-known.js'
 import {
   allSubordinateInfo, subordinateInfo, subordinateTenant, subordinateTenants, updateSubordinateInfo,
   deleteSubordinateInfo, parseEntityTypes, entityTypesFromRoles,
@@ -341,10 +343,7 @@ app.get('/api/subordinates', async (req, res) => {
     }
     for (const sub of results) {
       const metadata = await oidf.getSubordinateMetadata(sub.id)
-      sub.metadata = {}
-      for (const entry of metadata) {
-        sub.metadata[entry.key] = entry.metadata
-      }
+      sub.metadata = metadataObject(metadata)
       // "roles" is where older versions recorded the entity types, in the published statement;
       // it is used until the subordinate is saved again or scripts/migrate-roles.js has run
       const {roles, ...ownMetadata} = sub.metadata
@@ -357,7 +356,14 @@ app.get('/api/subordinates', async (req, res) => {
         sub.jwks.push(entry.key)
       }
       sub.tenant = infoOf(sub).tenant
-      sub.registry_signed = await isRegistrySigned(accounts.find(acc => acc.identifier === sub.identifier), sub.jwks)
+      const acc = accounts.find(a => a.identifier === sub.identifier)
+      sub.registry_signed = await isRegistrySigned(acc, sub.jwks)
+      // metadata is what saving takes: for an entity the registry signs for, everything in its Entity
+      // Configuration, otherwise what our statement asserts. left_out is what older versions
+      // copied into the statement, which saving removes.
+      const {asserted, leftOut} = splitMetadata(sub.metadata)
+      sub.left_out = leftOut
+      sub.metadata = sub.registry_signed ? metadataObject(await oidf.getMetadata(accountName(acc))) : asserted
     }
     res.json(results)
   } catch (e) {
@@ -447,7 +453,9 @@ app.post('/api/subordinates', async (req, res) => {
     await updateSubordinateInfo(sub.id, {tenant, entityTypes: types.entityTypes ?? null})
     results['Tenant'] = tenant
     results['Entity types'] = types.entityTypes ?? null
-    results['New subordinate metadata'] = await addSubordinateMetadata(oidf, json.metadata, sub.id)
+    const {asserted, leftOut} = splitMetadata(json.metadata)
+    results['New subordinate metadata'] = await addSubordinateMetadata(oidf, asserted, sub.id)
+    results['Not put in the statement'] = leftOut
     results[`Subordinate key sets:`] = await addSubordinateJWKS(oidf, sub.id, keys)
     if (account) results['Published entity configuration'] = await updateEntityConfiguration(account, json.metadata, signingKey)
     results['Published subordinate metadata'] = await oidf.publishSubordinateStatement(sub.id)
@@ -504,7 +512,9 @@ app.put('/api/subordinates/:id', async (req, res) => {
       await updateSubordinateInfo(subId, {entityTypes: types.entityTypes})
       results['Entity types'] = types.entityTypes
     }
-    results['New subordinate metadata'] = await addSubordinateMetadata(oidf, json.metadata, subId)
+    const {asserted, leftOut} = splitMetadata(json.metadata)
+    results['New subordinate metadata'] = await addSubordinateMetadata(oidf, asserted, subId)
+    results['Not put in the statement'] = leftOut
     if (registrySigned) {
       results['Published entity configuration'] = await updateEntityConfiguration(acc, json.metadata, signingKey)
     }
@@ -546,64 +556,61 @@ app.delete('/api/subordinates/:id', async (req, res) => {
   }
 })
 
-app.get('/api/proxy/:uri', async (req, res) => {
+// What the form needs to know about an entity that is being added: its keys, and the metadata to start
+// from, i.e. what our statement would assert or, if the registry signs for it, all of it
+app.get('/api/entity-configuration/:identifier', async (req, res) => {
   try {
-    const resp = await safeFetch(req.params.uri)
-    if (!resp.ok) {
-      return res.status(502).json({error: `${req.params.uri} returned ${resp.status}`})
-    }
-    // Never relay upstream content as HTML on this origin
-    res.set('X-Content-Type-Options', 'nosniff')
-    if (resp.headers.get('Content-Type')?.includes('json')) {
-      res.json(await resp.json())
-    }
-    else {
-      res.type('text/plain').send(await resp.text())
-    }
+    const {identifier} = req.params
+    if (!isHttpsUrl(identifier)) return res.status(400).json({error: 'identifier must be an https URL'})
+    const config = await fetchEntityConfiguration(identifier)
+    const problem = config.missing || config.invalid
+    if (problem) return res.json({found: false, problem})
+    const registrySigned = await isRegistrySigned(await getAccountByIdentifier(oidf, identifier), [config.signer])
+    const metadata = config.payload.metadata || {}
+    res.json({
+      found: true,
+      registry_signed: registrySigned,
+      jwks: config.payload.jwks.keys,
+      entity_types: Object.keys(metadata).filter(type => type !== 'federation_entity'),
+      metadata: registrySigned ? metadata : splitMetadata(metadata).asserted,
+    })
   } catch (e) {
     if (e instanceof UnsafeUrlError) return res.status(400).json({error: e.message})
-    console.error(e)
-    res.status(502).json({error: `Could not fetch ${req.params.uri}`})
+    serverError(res, e)
   }
 })
 
-app.get('/api/getMetadata/:metadataKey/:identifier', async (req, res) => {
-  // console.log(req.params)
+// The metadata an entity serves at .well-known, for the Entity Configuration that the registry signs for it
+app.get('/api/well-known/:entityType/:identifier', async (req, res) => {
   try {
-    const {identifier, metadataKey} = req.params
-    if (!isHttpsUrl(identifier)) {
-      return res.status(400).json({error: 'identifier must be an https URL'})
-    }
+    const {entityType, identifier} = req.params
+    if (!isHttpsUrl(identifier)) return res.status(400).json({error: 'identifier must be an https URL'})
+    const metadata = await fetchWellKnown(identifier, entityType)
+    if (!metadata) return res.status(404).json({error: `${identifier} serves no ${entityType} metadata`})
+    res.json(metadata)
+  } catch (e) {
+    if (e instanceof UnsafeUrlError) return res.status(400).json({error: e.message})
+    serverError(res, e)
+  }
+})
 
-    let actorMetadata
-    // first, try the "modern" .well-known location
-    const url1 = new URL(identifier)
-    const path1 = `/.well-known/${metadataKey}${url1.pathname}`
-    url1.pathname = path1
-    actorMetadata = url1.toString()
-    // console.log('Fetching metadata from', actorMetadata)
-    let resp = await safeFetch(actorMetadata, {headers: {'Accept': 'application/json'}})
-    if (resp.status == 404) {
-      // if not found, try the legacy location
-      const url2 = new URL(identifier)
-      const path2 = `${url2.pathname.replace(/\/$/, '')}/.well-known/${metadataKey}`
-      url2.pathname = path2
-      actorMetadata = url2.toString()
-      // console.log('Fetching metadata from', actorMetadata)
-      resp = await safeFetch(actorMetadata, {headers: {'Accept': 'application/json'}})
-    }
-    if (resp.ok) {
-      try {
-        const metadata = await resp.json()
-        res.json(metadata)
-        return
-      }
-      catch (e) {
-        console.warn('Error parsing JSON', e, req.params)
-      }
-    }
-    console.warn(resp.status, actorMetadata)
-    res.status(404).json({error: `Could not get ${actorMetadata}`})
+// Compares the metadata an entity serves at .well-known with its own Entity Configuration.
+// Only tells the differences: nothing is copied into our statement.
+app.get('/api/check-metadata/:entityType/:identifier', async (req, res) => {
+  try {
+    const {entityType, identifier} = req.params
+    if (!isHttpsUrl(identifier)) return res.status(400).json({error: 'identifier must be an https URL'})
+    const config = await fetchEntityConfiguration(identifier)
+    const problem = config.missing || config.invalid
+    if (problem) return res.json({problem})
+    const metadata = config.payload.metadata || {}
+    const own = Object.hasOwn(metadata, entityType) ? metadata[entityType] : null
+    const wellKnown = await fetchWellKnown(identifier, entityType)
+    res.json({
+      in_entity_configuration: !!own,
+      at_well_known: !!wellKnown,
+      differences: own && wellKnown ? metadataDifferences(own, wellKnown) : [],
+    })
   } catch (e) {
     if (e instanceof UnsafeUrlError) return res.status(400).json({error: e.message})
     serverError(res, e)
@@ -777,6 +784,9 @@ function trimStrings(value) {
   }
   return value
 }
+
+// Metadata as the registry returns it, [{key, metadata}], as {key: metadata}
+const metadataObject = entries => Object.fromEntries(entries.map(entry => [entry.key, entry.metadata]))
 
 const metadataEntries = metadata =>
   Object.entries(metadata || {}).map(([key, value]) => ({key, metadata: trimStrings(value)}))
