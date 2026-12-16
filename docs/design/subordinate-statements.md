@@ -1,6 +1,6 @@
 # Subordinate Statements: what the Trust Anchor signs
 
-Status: proposal for review, 16 December 2026.
+Status: proposal for review, 16 December 2026. Updated the same day with the answers to Q1–Q5 (section 7).
 Scope: the Subordinate Statements that `https://findy.trustregistry.eu` publishes about its subordinates, and what this UI writes into them.
 Out of scope: approving entities as issuers or verifiers. That will use Trust Marks once the Sphereon server can be upgraded (section 5.5).
 
@@ -11,12 +11,12 @@ Out of scope: approving entities as issuers or verifiers. That will use Trust Ma
 | `iss`, `sub`, `iat`, `source_endpoint` | Set by the server | Unchanged | — |
 | `jwks` | The subject's Federation Entity Keys | Unchanged, but checked before publishing and monitored afterwards | Now |
 | `metadata`, protocol types (`openid_credential_issuer`, `openid_provider`, …) | Full copies of the entity's metadata | Nothing | Now (UI change + migration) |
-| `metadata.federation_entity` | All the form fields | Only the fields the Trust Anchor vouches for (Q1) | Now |
-| `metadata.roles` | A made-up entity type | Removed; the entity types are kept in this UI's database | Branch `subordinate-info` |
+| `metadata` (informational and user-facing parameters) | All the `federation_entity` form fields | Only parameters the Trust Anchor verifies, as its federation policy describes: `display_name`, `organization_name`, `organization_uri`, `policy_uri`, `contacts`; for verifiers also `client_name`, `logo_uri`, `tos_uri`, `policy_uri`; for issuers `display` (Q1) | Now |
+| `metadata.roles` | A made-up entity type | Removed; the entity types are kept in this UI's database | Done in this UI (merged); the migration runs after deployment |
 | `metadata_policy` | Always `{}` | A federation-wide policy, only if the federation agrees on concrete requirements | After the server upgrade |
-| `metadata_policy_crit` | Always `{}`, which the spec doesn't allow | Omitted | After the server upgrade, or a patch to the deployed version (Q5) |
+| `metadata_policy_crit` | Always `{}`, which the spec doesn't allow | Omitted | After the server upgrade (Q5: no patch in the meantime) |
 | `constraints` | Not supported by the server | Not used; revisit if we admit Intermediates | After the server upgrade |
-| `exp` | 365 days, fixed in the server | Days, with the UI re-signing every statement daily (Q4) | After the server upgrade |
+| `exp` | 365 days, fixed in the server | Our revocation time, e.g. 24 hours; the upgraded server renews statements itself (Q4) | After the server upgrade |
 
 ## 1. Principle
 
@@ -94,6 +94,8 @@ Findings:
    - for both Opintotodiste issuers, old `vct` values.
 
    This is the main problem, and the `roles` entry is a minor part of it.
+
+   *Fixed on 16 December 2026 (Q3):* the copied protocol metadata was deleted from the Shibboleth and both Opintotodiste statements, which were then republished and verified. They now contain only `federation_entity` and `roles`. The other copies are still there but have no effect, since they equal the entities' own values.
 2. **`federation_entity` overrides are partly deliberate and partly drift.** Opintotodiste's "(kehitysympäristö)" display name was entered on purpose. Other values are simply ones the entity has since changed.
 3. **The recorded roles don't match the entities' own entity types.**
    - Four subordinates have `{}` although their Entity Configurations declare entity types.
@@ -162,17 +164,57 @@ Consequences:
 - **Registry-hosted entities** (the Procivis issuers): the protocol metadata belongs in the account metadata, which the registry publishes as the entity's Entity Configuration. The UI already writes it there. It just stops writing a second copy into the statement.
 - **Hosting mode:** the UI needs to know which kind each subordinate is. Today it treats them the same. Record it in the `subordinates` table: detect it when the subordinate is added (an Entity Configuration signed by a registry key means registry-hosted), and let the administrator change it.
 
-### 5.3 `metadata.federation_entity`
+### 5.3 Informational parameters (`organization_name`, `policy_uri`, …)
 
-Overrides apply per parameter, so the Trust Anchor can assert individual fields without touching the entity's endpoints.
+The spec defines informational parameters that "MAY be present in the Entity's metadata for any Entity Types that it uses" (5.2.2): `organization_name`, `display_name`, `description`, `keywords`, `contacts`, `logo_uri`, `policy_uri`, `information_uri` and `organization_uri`. A superior can override them per parameter without touching the entity's endpoints.
 
-Options:
+**What an override says.** A resolver only sees that the Trust Anchor's value wins. It can't tell a value the Trust Anchor verified from one it merely copied. The meaning has to come from the federation's published policy: the document at the Trust Anchor's own `policy_uri`. That document should say which parameters our statements assert and what we checked, for example "`organization_name` is the legal name in the Finnish Trade Register, and `policy_uri` was checked to resolve to the entity's privacy policy at onboarding".
 
-- **a. All the form's fields (current).** These are `display_name`, `description`, `logo_uri`, `organization_name`, `organization_uri`, `information_uri`, `keywords`, `contacts` and `policy_uri`. The Trust Anchor fully controls how participants appear. But it freezes the entity's self-description, and the operator has to keep it up to date. tarkasta.todiste.fi, for example, has 8 of 9 fields overridden.
-- **b. Only fields the Trust Anchor verifies at onboarding (recommended).** These are `organization_name`, possibly `organization_uri`, and fields the operator explicitly marks as asserted. A vetted legal name is what a trust registry is uniquely placed to vouch for. Display name, logo, description and keywords are the entity's own presentation, which it should be able to change without asking the Trust Anchor.
-- **c. Nothing.** This is the simplest option, but it gives up the one identity assertion that adds value.
+**Criteria.** Include a parameter only if:
 
-With option b, the subordinate list takes its labels from the entity's own Entity Configuration, or from a label kept in this UI's database, instead of from the statement. For registry-hosted entities, all the form's fields still go into the account metadata, i.e. their Entity Configuration. **Open question Q1.**
+- the Trust Anchor actually verifies it at onboarding;
+- users or relying parties base trust decisions on it;
+- it is stable;
+- pinning it can't break the protocol.
+
+Endpoints, keys, credential configurations, algorithms and grant types fail the last two criteria: pinning them caused the stale overrides in section 3.
+
+| Parameter | Assert? | Why |
+| --- | --- | --- |
+| `display_name` (under `federation_entity`) | Yes | DIIP v5 requires wallets to show it as the name of both issuers and verifiers, so it is the name users see. Opintotodiste's "(kehitysympäristö)" override is already such an assertion |
+| `organization_name` | Yes | The vetted legal name, which is what a trust registry is uniquely placed to vouch for |
+| `organization_uri` | Yes, if verified | Ties the entity to the organisation's own web site |
+| `policy_uri` | Yes (your suggestion) | States that we checked a policy exists at that URL. The content can still change, so a periodic check should confirm that the URL still resolves. The spec's own example (6.1.5, Figure 11) has a superior set `policy_uri` in its statement |
+| `logo_uri`, `description`, `keywords`, `information_uri` (under `federation_entity`) | No; check, don't pin | The entity's own presentation, which DIIP doesn't use. The periodic check flags changes so that the operator can review them, without freezing the values |
+| `contacts` | Yes | The federation rulebook requires organisational addresses only, with no personal data. The Trust Anchor checks this at onboarding and that the address is reachable |
+| Verifiers' `client_name`, `logo_uri`, `tos_uri`, `policy_uri` (under `openid_credential_verifier`) | Yes, now | Wallets show these when asking the user to present credentials, so vetting them protects users from a verifier posing as another organisation. With the `openid_federation:` client identifier prefix, the wallet takes the verifier's metadata only from the Trust Chain and ignores `client_metadata` in the request (OpenID4VP 5.9.3). We lead by example rather than wait for wallets |
+| Issuers' `display` (under `openid_credential_issuer`) | Yes, now | The issuer's name and logo per language, which OpenID4VCI wallets show. DIIP wallets show `federation_entity.display_name` instead |
+| An organisation identifier (business ID, LEI) | Not yet | OpenID Federation 1.0 defines no parameter for it. A made-up one would have the same problem as `roles` |
+
+Options considered:
+
+- **a. All the form's fields (current).** These are the 9 informational parameters under `federation_entity`. It freezes the entity's self-description, and the operator has to keep it up to date. tarkasta.todiste.fi, for example, has 8 of 9 fields overridden.
+- **b. The parameters in the table above, as described in the federation policy (recommended).**
+- **c. Nothing.** This is the simplest option, but it gives up the identity assertion that adds value.
+
+With option b, the subordinate list takes its labels from the entity's own Entity Configuration, or from a label kept in this UI's database, instead of from the statement. For registry-hosted entities, all the form's fields still go into the account metadata, i.e. their Entity Configuration.
+
+**Verifiers and issuers differ here:**
+
+- **Verifiers** (`openid_credential_verifier`, from OpenID Federation for Wallet Architectures 6.4) use OAuth client metadata (OpenID4VP section 11, OpenID Connect Dynamic Client Registration). The user-facing parameters are separate top-level parameters, and each language variant is its own parameter (`client_name#fi`, `client_name#sv`, …), so the Trust Anchor can pin each one individually. A verifier has no other metadata source: with the `openid_federation:` prefix, the resolved Trust Chain is authoritative.
+- **Issuers** (`openid_credential_issuer`) use OpenID4VCI Credential Issuer Metadata. The name and logo are in a single `display` array with one entry per language, and an override replaces the whole array. OpenID4VCI issuer metadata has no `policy_uri` or `tos_uri`. The same metadata is also served at `.well-known/openid-credential-issuer`; DIIP v5 tells wallets to ignore that copy when the Entity Configuration has `openid_credential_issuer`.
+- **Logos** are pinned only by URL: the image behind the URL can still change. To pin the image itself, the Trust Anchor could serve its vetted copy from its own domain and set `logo_uri` to that copy.
+
+Pinned values have to be kept up to date. The periodic check (5.1) compares each pinned value with the entity's own and flags a difference for the operator to review: tarkasta.todiste.fi's stale `client_name` in section 3 shows what happens without it.
+
+**DIIP needs two changes for this to work.** DIIP v5, approved by the FIDES Community on 15 January 2026, makes trust establishment optional and specifies it in its Appendix B, "OpenID Fed DCP". (Its `/draft` page is out of date and still describes v4.) Appendix B:
+
+1. **Ignores the Trust Anchor's statements.** It "does not apply to and does not require conforming implementations to support" Chapter 6 (Federation Policy) of OpenID Federation, and its requirements read metadata "in the Entity Configuration": the issuer metadata, the `vc_issuer` keys and `display_name`. But the rule that the immediate superior's `metadata` overrides the subject's own is in Chapter 6 (6.1.4.2, besides 3.1.1). Read literally, a DIIP wallet ignores everything the Trust Anchor sets in its Subordinate Statement. Appendix B should require wallets to use the *resolved* metadata, i.e. to apply the immediate superior's `metadata`, even if metadata policies stay out of scope. OpenID4VP already requires this for verifiers ("The final Verifier metadata is obtained from the Trust Chain after applying the policies").
+2. **Suggests authorising credential types with metadata overrides.** Its section "Subordinate Statements" says Trust Anchors MAY authorise credential types by putting `openid_credential_issuer.credential_configurations_supported` or `openid_credential_verifier.dcql_query` in Subordinate Statements. An override replaces the issuer's whole list, so the issuer can't add or change a credential configuration without the Trust Anchor re-approving it. A forgotten update breaks issuance, as Opintotodiste's stale `vct` shows. `dcql_query` isn't a verifier metadata parameter in OpenID4VP. Approving credential types fits Trust Marks better (5.5); until then, Appendix B could present this as a deliberate override with these consequences, rather than as the way to authorise.
+
+The local draft `~/github/openid-federation-digital-credentials-profile` (0.0.1) has the same two passages.
+
+The Trust Anchor's own Entity Configuration uses `homepage_uri`, which the spec doesn't define; `organization_uri` is the standard parameter.
 
 ### 5.4 Entity types (the "roles")
 
@@ -214,39 +256,65 @@ Decision: not used now. The deployed server doesn't support constraints. Revisit
 
 ### 5.8 Lifetime (`exp`) and re-signing
 
+What the specifications say:
+
+- **OpenID Federation 1.0:**
+  - Participants "MAY cache Entity Statements and signature verification results until they expire" (10.2), and a Trust Chain expires at its earliest `exp` (10.4).
+  - "How often a participant reevaluates the Trust Chain depends on how quickly it wants to find out that something has changed" (11). It recommends no lifetime.
+  - "Since the participants in federations are expected to check the Trust Chain on a regular frequent basis, this specification does not define a revocation process. Specific federations MAY make a different choice" (11.4).
+  - Key rollover works through expiry: the `exp` of an Entity Configuration "is used to control how often it needs to be retrieved to fetch an updated set of Federation Keys" (11.1). A Trust Anchor adds its new keys, keeps signing with the old ones long enough, switches, and later removes the old ones (11.2).
+  - The historical keys endpoint (8.7) lists an entity's expired and revoked keys, with a reason such as `compromised`, so that old chains stay verifiable "unless the key becomes revoked for a security reason".
+  - Nothing invalidates caches. A cached chain stays valid until its `exp`, even after a key is replaced.
+- **OpenID Federation for OpenID Connect 1.1:** a registration may not outlive the Trust Chain it was based on. An RP can send a fresh Trust Chain in its request so that an OP replaces stale cached metadata (12.5).
+- **OpenID Federation for Wallet Architectures 1.0, draft 06:** "Using short-lived Trust Chains ensures compatibility with required revocation administrative protocols… For example, if a revocation must be propagated in less than 24 hours, the Trust Chain should not be valid for more than that period." Individual wallet and verifier instances are revoked with Token Status Lists, without waiting for `exp`.
+- **Italian IT-Wallet trust infrastructure 1.3.3:** "The revocation of an Entity is made with the unavailability of the Subordinate Statement related to it"; an expired or missing statement means the entity is revoked. Trust Anchors MUST publish historical keys, and the same 24-hour example appears.
+
+In short, the statement lifetime *is* the federation's revocation time, and it is ours to choose.
+
+**What the server allows.** `exp` is REQUIRED in every Entity Statement (3.1.1), so it can't be left out.
+
+- **Deployed version:** the lifetime is fixed in the code at one year, for Subordinate Statements (`SubordinateService`) and Entity Configurations (`EntityConfigurationStatementService`). The admin API can't change it.
+- **Upstream:** the lifetime is a required setting, `oidf.federation.statement.lifetime.seconds` (environment variable `OIDF_FEDERATION_STATEMENT_LIFETIME_SECONDS`), with no default. It applies to both kinds of statement. The admin server also renews every published statement itself before it expires, by default once less than half the lifetime remains (`oidf.federation.statement.renewal.*`), and it skips deleted subordinates. So the UI doesn't need its own re-signing job: deleting a subordinate revokes it within one lifetime.
+- **Copies served elsewhere:** the registry renews only its own copies. An Entity Configuration that someone downloads and serves from another location, like the Procivis issuers' (Q2), expires there unless it's fetched again within each lifetime.
+
 Options:
 
 - **a. 365 days (current; fixed in the deployed server).** Deletions and key changes take up to a year to reach caches. The Trust Anchor's Entity Configuration has the same lifetime.
-- **b. Short-lived statements that the UI re-signs on a schedule (recommended after the upgrade).** For example, 7 days with a daily republish of every statement, which gives 6 days to notice that re-signing has stopped. The trade-off is a new operational dependency: if re-signing stops for longer than the lifetime, every chain expires. It needs monitoring.
-- **c. Re-sign daily but keep 365 days.** Rejected. This only refreshes `iat` and shortens nothing.
+- **b. Short-lived statements, renewed by the upgraded server (recommended after the upgrade).** Choose the lifetime as the time within which a removal or key change must take effect: 24 hours, as in both wallet profiles. With the default renewal margin, the server renews each statement after 12 hours, which leaves 12 hours to notice that renewal has stopped. A longer lifetime, such as 7 days, is safer to operate but revokes more slowly. Either way it's an operational dependency: if renewal stops for longer than the lifetime, every chain expires, so it needs monitoring. The same setting shortens the Trust Anchor's own Entity Configuration lifetime, which also bounds every chain and controls how fast our own key rollover reaches participants. Before shortening it, the Procivis issuers must fetch their Entity Configurations from the registry within each lifetime, or proxy them (Q2).
+- **c. Re-sign often but keep 365 days.** Rejected. This only refreshes `iat` and shortens nothing.
+- **d. Patch the lifetime in the deployed server.** Possible (two constants), but rejected for the same reason as Q5: wait for the upgrade.
+
+A compromised subordinate key: remove it from the statement and republish at once. Caches keep trusting the old statement until its `exp`, which is exactly why the lifetime matters. The subordinate should also list the key as revoked at its own historical keys endpoint, if it has one.
 
 **Open question Q4** (the lifetime).
 
 ### 5.9 Claims the server sets
 
 - `source_endpoint` is set correctly (`https://findy.trustregistry.eu/fetch`).
-- `metadata_policy_crit: {}` is non-conformant (section 3, finding 5). The upgrade fixes it. Until then, it could be fixed in the deployed version by emitting the claim only when it has values, which is a one-line change in `SubordinateStatementObjectBuilder`. **Open question Q5.**
+- `metadata_policy_crit: {}` is non-conformant (section 3, finding 5). The upgrade fixes it. Until then, it could be fixed in the deployed version by emitting the claim only when it has values, which is a one-line change in `SubordinateStatementObjectBuilder`. *Decision (Q5): wait for the upgrade.*
 
 ## 6. Implementation plan
 
-1. **Entity types and tenants in this UI's database.** Done on branch `subordinate-info`, not yet merged. After deploying it, run `node scripts/migrate-roles.js`, then `--apply`. The dry run against production lists all 10 subordinates.
-2. **Hosting mode in the `subordinates` table,** detected when a subordinate is added and editable by administrators (5.2).
+1. **Entity types and tenants in this UI's database.** Done and merged to `main` on 16 December 2026. After deploying it, run `node scripts/migrate-roles.js`, then `--apply`. The dry run against production lists all 10 subordinates.
+2. **Hosting mode in the `subordinates` table,** detected when a subordinate is added and editable by administrators (5.2). Self-hosted subordinates then get no registry account (Q2).
 3. **Stop copying protocol metadata into statements:**
    - The role chips' fetch becomes a check that shows how the `.well-known` metadata differs from the Entity Configuration.
    - Statements carry only the vetted `federation_entity` fields (5.3) and any explicit overrides.
    - For registry-hosted entities, the protocol metadata goes into the account metadata only.
 4. **Checks before publishing,** and a check report afterwards (5.1).
-5. **Migration of the 10 published statements.** Remove the protocol metadata copies and keep the vetted `federation_entity` fields. Like `migrate-roles.js`, it does a dry run first and changes things only with `--apply`. This fixes the stale overrides of the Shibboleth and Opintotodiste issuers, and removes hexaa's ineffective `oauth_authorization_server`.
+5. **Migration of the 10 published statements.** Remove the protocol metadata copies and keep the vetted `federation_entity` fields. Like `migrate-roles.js`, it does a dry run first and changes things only with `--apply`. The stale overrides of the Shibboleth and Opintotodiste issuers were already removed (Q3). The migration removes the remaining copies, which currently have no effect, including hexaa's ineffective `oauth_authorization_server`.
 6. **After the Sphereon upgrade:**
    - `metadata_policy_crit` is fixed;
-   - a short lifetime, with daily re-signing;
+   - a short lifetime, with the server's automatic renewal, once the Procivis issuers fetch their Entity Configurations often enough;
    - Trust Marks for approval;
    - possibly a metadata policy and constraints.
 
 ## 7. Open questions
 
-- **Q1.** Which `federation_entity` fields does the Trust Anchor vouch for: everything (as today), only `organization_name` (and `organization_uri`), or a per-field choice in the form?
-- **Q2.** Do self-hosted subordinates need a registry account at all? Today every subordinate gets one, with a copy of its metadata and an authority hint. For a self-hosted entity, that copy isn't its Entity Configuration and only drifts.
-- **Q3.** Should we fix the stale overrides of the Shibboleth and the two Opintotodiste statements now? That means a manual edit of the production registry, ahead of steps 3–5.
-- **Q4.** After the upgrade, what statement lifetime and re-signing interval: 7 days and daily?
-- **Q5.** Should `metadata_policy_crit: {}` be patched in the deployed server, or should we wait for the upgrade?
+- **Q1.** Which parameters does the Trust Anchor assert? *Decided (5.3):* `display_name`, `organization_name`, `organization_uri`, `policy_uri` and organisational `contacts` (the rulebook forbids personal data); for verifiers also `client_name`, `logo_uri`, `tos_uri` and `policy_uri`; for issuers `display`. They are described in the federation policy at the Trust Anchor's `policy_uri`. The other parameters are checked but not pinned. Still open: the two changes to DIIP v5 Appendix B in 5.3.
+- **Q2.** Do self-hosted subordinates need a registry account at all? Today the UI also creates a registry account for every subordinate it adds, and writes a copy of the metadata and an authority hint into it. *Proposal: create accounts only for registry-hosted subordinates (plan step 2), and delete the 7 unused accounts after a dry run.* Checked on 16 December 2026:
+  - **The 3 Procivis issuers:** the account *is* the entity. The registry signs their Entity Configurations with keys it holds. Their `iss` and `sub` are the Procivis URLs (`https://procivis.staging.findy.fi/ssi/openid4vci/…`), not under `findy.trustregistry.eu`, and their `authority_hints` point to `https://findy.trustregistry.eu`. The registry also serves each one at `https://findy.trustregistry.eu/<account>/.well-known/openid-federation`, but resolvers never look there: they fetch an Entity Configuration from its `sub` plus `/.well-known/openid-federation`, which Procivis serves from its downloaded copy. One of the three copies is older than the registry's current version, but only `iat` and `exp` differ.
+  - **The 7 self-hosted subordinates:** the registry publishes nothing for the account (HTTP 404), but the account still holds full metadata copies, including the stale ones removed from the statements in Q3. The Shibboleth and Opintotodiste development accounts also hold registry keys (3 and 1). The subordinate list's "get" link for such an entity would create a registry key and a registry-signed Entity Configuration for an identifier the registry doesn't serve.
+- **Q3.** *Done, 16 December 2026:* the stale protocol metadata copies were deleted from the Shibboleth and both Opintotodiste statements, which were then republished and their chains verified.
+- **Q4.** After the upgrade, what statement lifetime? `exp` can't be left out, and the deployed server fixes it at one year. Upstream, it is a server setting, and the server renews statements itself (5.8). *Proposal: 24 hours, once the Procivis issuers fetch their Entity Configurations from the registry within each lifetime.*
+- **Q5.** *Decision: wait for the upgrade;* no patch to the deployed server.
