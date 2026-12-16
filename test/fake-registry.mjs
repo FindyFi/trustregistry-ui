@@ -1,0 +1,123 @@
+// In-memory stand-in for the Trust Registry admin API: only the endpoints this UI uses.
+// Usage: node test/fake-registry.mjs [port]   (port 0 = any free port; prints {"port": n})
+// GET /_state returns the subordinates' stored metadata and how often each statement was published.
+import http from 'node:http'
+
+let nextId = 100
+const id = () => String(nextId++)
+
+const accounts = [{id: '1', username: 'root', identifier: 'https://ta.example'}]
+const accountData = {root: {metadata: [], hints: [], keys: []}}
+const subordinates = []            // {id, identifier}
+const subData = {}                 // subordinate id -> {metadata: [], keys: []}
+const published = {}               // subordinate id -> number of publishes
+
+// Subordinates as older versions of the UI left them: with a "roles" entry in the statement.
+// The tests put subordinate 10 in tenant t1 with a tenant-map.json.
+for (const [sid, host, roles] of [
+  ['10', 'old', {issuer: 'openid_credential_issuer', as: 'oauth_authorization_server'}],
+  ['11', 'old2', {verifier: 'openid_credential_verifier'}],
+  ['12', 'old3', {rp: 'openid_relying_party'}],
+]) {
+  const identifier = `https://${host}.example`
+  subordinates.push({id: sid, identifier})
+  subData[sid] = {
+    metadata: [
+      {id: id(), key: 'federation_entity', metadata: {display_name: host}},
+      {id: id(), key: 'roles', metadata: roles},
+    ],
+    keys: [{id: id(), key: {kty: 'EC', crv: 'P-256', x: 'x', y: 'y', kid: 'k' + sid, alg: 'ES256'}}],
+  }
+  accounts.push({id: id(), username: host + 'acc', identifier})
+  accountData[host + 'acc'] = {metadata: [], hints: [], keys: []}
+}
+
+function send(res, status, body) {
+  // the admin SDK parses a response as JSON only when Content-Type is exactly application/json
+  res.writeHead(status, {'Content-Type': 'application/json'})
+  res.end(JSON.stringify(body))
+}
+
+const server = http.createServer(async (req, res) => {
+  let raw = ''
+  for await (const chunk of req) raw += chunk
+  let body = null
+  try { body = raw ? JSON.parse(raw) : null } catch { body = raw }
+  const url = new URL(req.url, 'http://localhost')
+  const path = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
+  const user = req.headers['x-account-username'] || 'root'
+  const acc = accountData[user]
+  const m = req.method
+
+  if (path[0] === 'token') return send(res, 200, {access_token: 'test-token', expires_in: 300})
+  if (path[0] === '_state') return send(res, 200, {published, subData})
+  if (path[0] === 'accounts') {
+    if (m === 'GET') return send(res, 200, {accounts})
+    if (m === 'POST') {
+      const a = {id: id(), username: body.username, identifier: body.identifier}
+      accounts.push(a)
+      accountData[a.username] = {metadata: [], hints: [], keys: []}
+      return send(res, 200, a)
+    }
+    if (m === 'DELETE') {
+      accounts.splice(accounts.findIndex(a => a.username === user), 1)
+      delete accountData[user]
+      return send(res, 200, {ok: true})
+    }
+  }
+  if (!acc && ['keys', 'metadata', 'authority-hints'].includes(path[0])) return send(res, 404, {error: 'no such account'})
+  if (path[0] === 'keys') {
+    if (m === 'GET') return send(res, 200, {jwks: acc.keys})
+    const k = {kty: 'EC', crv: 'P-256', x: 'rx', y: 'ry', kid: id(), alg: 'ES256', use: 'sig', kmsKeyRef: body.kmsKeyRef}
+    acc.keys.push(k)
+    return send(res, 200, k)
+  }
+  if (path[0] === 'metadata') {
+    if (m === 'GET') return send(res, 200, {metadata: acc.metadata})
+    if (m === 'POST') { const e = {id: id(), ...body}; acc.metadata.push(e); return send(res, 200, e) }
+    if (m === 'DELETE') { acc.metadata = acc.metadata.filter(e => e.id !== path[1]); return send(res, 200, {ok: true}) }
+  }
+  if (path[0] === 'authority-hints') {
+    if (m === 'GET') return send(res, 200, {authorityHints: acc.hints})
+    if (m === 'POST') { const h = {id: id(), identifier: body.identifier}; acc.hints.push(h); return send(res, 200, h) }
+    if (m === 'DELETE') { acc.hints = acc.hints.filter(h => h.id !== path[1]); return send(res, 200, {ok: true}) }
+  }
+  if (path[0] === 'subordinates') {
+    if (path.length === 1 && m === 'GET') return send(res, 200, {subordinates})
+    if (path.length === 1 && m === 'POST') {
+      if (subordinates.some(s => s.identifier === body.identifier)) return send(res, 409, {error: 'exists'})
+      const s = {id: id(), identifier: body.identifier}
+      subordinates.push(s)
+      subData[s.id] = {metadata: [], keys: []}
+      return send(res, 200, s)
+    }
+    const sid = path[1]
+    const d = subData[sid]
+    if (!d) return send(res, 404, {error: 'no such subordinate'})
+    if (path.length === 2 && m === 'DELETE') {
+      subordinates.splice(subordinates.findIndex(s => s.id === sid), 1)
+      delete subData[sid]
+      return send(res, 200, {ok: true})
+    }
+    if (path[2] === 'metadata') {
+      if (m === 'GET') return send(res, 200, {subordinateMetadata: d.metadata})
+      if (m === 'POST') { const e = {id: id(), ...body}; d.metadata.push(e); return send(res, 200, e) }
+      if (m === 'DELETE') { d.metadata = d.metadata.filter(e => e.id !== path[3]); return send(res, 200, {ok: true}) }
+    }
+    if (path[2] === 'keys') {
+      if (m === 'GET') return send(res, 200, {jwks: d.keys})
+      if (m === 'POST') { const e = {id: id(), key: body}; d.keys.push(e); return send(res, 200, e) }
+      if (m === 'DELETE') { d.keys = d.keys.filter(e => e.id !== path[3]); return send(res, 200, {ok: true}) }
+    }
+    if (path[2] === 'statement') {
+      if (m === 'POST') { published[sid] = (published[sid] || 0) + 1; return send(res, 200, 'jwt') }
+      const sub = subordinates.find(s => s.id === sid)
+      return send(res, 200, {sub: sub.identifier, metadata: Object.fromEntries(d.metadata.map(e => [e.key, e.metadata]))})
+    }
+  }
+  send(res, 404, {error: `fake registry: ${m} ${url.pathname} is not implemented`})
+})
+
+server.listen(Number(process.argv[2] || 0), '127.0.0.1', () => {
+  console.log(JSON.stringify({port: server.address().port}))
+})

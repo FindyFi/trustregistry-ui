@@ -86,6 +86,14 @@ source federation.dev.findy.fi.env
 node index.js
 ```
 
+## Tests
+
+```bash
+npm test
+```
+
+The tests start a fake Trust Registry API (`test/fake-registry.mjs`) and the app in a temporary directory, so they need no credentials and never touch a real registry. `test/ui.test.mjs` drives the installed Google Chrome with `playwright-core`; set `CHROME_PATH` to use another Chromium-based browser. Without a browser, those tests are skipped.
+
 ## Deployment to an Azure VM
 
 Run the commands one by one instead of copy-pasting everything.
@@ -179,7 +187,7 @@ npm ci
 pm2 restart ${HOSTNAME} --update-env
 ```
 
-#### Upgrading to the subordinates table
+### Upgrading to the subordinates table
 
 Older versions kept subordinates' tenants in `tenant-map.json` and recorded the roles as a non-standard `roles` entry in the published Subordinate Statements. On its first start, the new version imports `tenant-map.json` into the database and renames it to `tenant-map.json.imported`; keep that file until you have checked the tenants in the UI. Until a subordinate is saved again, its roles are read from its old `roles` entry. To move them all into the database, delete the `roles` entries and republish the statements, run (with the environment variables set):
 
