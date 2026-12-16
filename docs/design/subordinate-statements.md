@@ -76,16 +76,16 @@ Measured on 16 December 2026 by comparing each statement from the fetch endpoint
 
 Every statement is valid for 365 days. Each `jwks` contains the key that signs the subject's Entity Configuration, so all chains verify. Where a `jwks` differs from the Entity Configuration's, it's only in key order or an added `alg`.
 
-| Subordinate | Hosting | `roles` | Statement metadata that overrides the entity's own |
+| Subordinate | Entity Configuration signed by | `roles` | Statement metadata that overrides the entity's own |
 | --- | --- | --- | --- |
-| shibboleth-idp-vci-vp.2.rahtiapp.fi | self | `{}` | `credential_configurations_supported`: 2 old configurations, while the entity's own has 21. Also `token_endpoint` (absent from its own), `grant_types_supported`, `token_endpoint_auth_methods_supported` and `vc_issuer.jwks` |
-| idp.mivanci.incubator.hexaa.eu | self | issuer, verifier, OP, AS | Nothing differs. `oauth_authorization_server` isn't in its Entity Configuration, so it has no effect |
-| opintotodiste-issuer.development.findy.fi | self | `{}` | `credential_configurations_supported`: stale `vct` and `vct#integrity` in 2 of 3 configurations. Also `federation_entity` `display_name`, `description`, `organization_uri` and `information_uri` |
-| issuer.opintotodiste.findy.fi | self | issuer, verifier, AS | `credential_configurations_supported`: stale `vct` and `vct#integrity` in 2 of 3 configurations. Also `federation_entity` `description`, `organization_uri` and `information_uri` |
-| tarkasta.todiste.fi | self | `{}` | `client_name` (verifier and RP), and 8 of 9 `federation_entity` fields |
+| shibboleth-idp-vci-vp.2.rahtiapp.fi | itself | `{}` | `credential_configurations_supported`: 2 old configurations, while the entity's own has 21. Also `token_endpoint` (absent from its own), `grant_types_supported`, `token_endpoint_auth_methods_supported` and `vc_issuer.jwks` |
+| idp.mivanci.incubator.hexaa.eu | itself | issuer, verifier, OP, AS | Nothing differs. `oauth_authorization_server` isn't in its Entity Configuration, so it has no effect |
+| opintotodiste-issuer.development.findy.fi | itself | `{}` | `credential_configurations_supported`: stale `vct` and `vct#integrity` in 2 of 3 configurations. Also `federation_entity` `display_name`, `description`, `organization_uri` and `information_uri` |
+| issuer.opintotodiste.findy.fi | itself | issuer, verifier, AS | `credential_configurations_supported`: stale `vct` and `vct#integrity` in 2 of 3 configurations. Also `federation_entity` `description`, `organization_uri` and `information_uri` |
+| tarkasta.todiste.fi | itself | `{}` | `client_name` (verifier and RP), and 8 of 9 `federation_entity` fields |
 | 3 × procivis.staging.findy.fi/… | registry | `{}`, issuer, issuer + AS | Nothing differs: the statement and the Entity Configuration come from the same account data |
-| test.catalog.findy.fi | self | resource | Nothing differs |
-| joulu.todiste.fi | self | issuer, AS | `federation_entity` `information_uri` and `keywords` |
+| test.catalog.findy.fi | itself | resource | Nothing differs |
+| joulu.todiste.fi | itself | issuer, AS | `federation_entity` `information_uri` and `keywords` |
 
 Findings:
 
@@ -129,7 +129,7 @@ Findings:
 
 Options:
 
-- **a. Copy the Entity Configuration's `jwks` when the subordinate is added (current).** For a registry-hosted entity, use the account's registry keys instead.
+- **a. Copy the Entity Configuration's `jwks` when the subordinate is added (current).** If the registry signs the Entity Configuration, use the account's registry keys instead.
 - **b. Also add keys from the protocol `jwks_uri`.** Rejected. These are protocol keys, not Federation Entity Keys. This was the hexaa bug.
 - **c. Copy the keys automatically from the Entity Configuration on a schedule.** Rejected. The statement is the Trust Anchor vouching for the binding between the identifier and its keys. Copying automatically would let anyone who controls the entity's web server change the keys without the Trust Anchor reviewing it.
 - **d. Option a, plus checks (chosen).** Before publishing:
@@ -160,9 +160,9 @@ Options:
 
 Consequences:
 
-- **Self-hosted entities:** the protocol metadata the UI fetches from `.well-known` is used only to *check* the entity. The UI compares it with the Entity Configuration and shows the differences. It isn't written anywhere.
-- **Registry-hosted entities** (the Procivis issuers): the protocol metadata belongs in the account metadata, which the registry publishes as the entity's Entity Configuration. The UI already writes it there. It just stops writing a second copy into the statement.
-- **Hosting mode:** the UI needs to know which kind each subordinate is. Today it treats them the same. Record it in the `subordinates` table: detect it when the subordinate is added (an Entity Configuration signed by a registry key means registry-hosted), and let the administrator change it.
+- **Entities that sign their own Entity Configuration:** the protocol metadata the UI fetches from `.well-known` is used only to *check* the entity. The UI compares it with the Entity Configuration and shows the differences. It isn't written anywhere.
+- **Entities whose Entity Configuration the registry signs** (the Procivis issuers): the protocol metadata belongs in the account metadata, which the registry publishes as the entity's Entity Configuration. The UI already writes it there. It just stops writing a second copy into the statement.
+- **Telling them apart:** by whether the entity has a registry account (5.10).
 
 ### 5.3 Informational parameters (`organization_name`, `policy_uri`, …)
 
@@ -197,7 +197,7 @@ Options considered:
 - **b. The parameters in the table above, as described in the federation policy (recommended).**
 - **c. Nothing.** This is the simplest option, but it gives up the identity assertion that adds value.
 
-With option b, the subordinate list takes its labels from the entity's own Entity Configuration, or from a label kept in this UI's database, instead of from the statement. For registry-hosted entities, all the form's fields still go into the account metadata, i.e. their Entity Configuration.
+With option b, the subordinate list takes its labels from the entity's own Entity Configuration, or from a label kept in this UI's database, instead of from the statement. For entities whose Entity Configuration the registry signs, all the form's fields still go into the account metadata, i.e. their Entity Configuration.
 
 **Verifiers and issuers differ here:**
 
@@ -293,14 +293,46 @@ A compromised subordinate key: remove it from the statement and republish at onc
 - `source_endpoint` is set correctly (`https://findy.trustregistry.eu/fetch`).
 - `metadata_policy_crit: {}` is non-conformant (section 3, finding 5). The upgrade fixes it. Until then, it could be fixed in the deployed version by emitting the claim only when it has values, which is a one-line change in `SubordinateStatementObjectBuilder`. *Decision (Q5): wait for the upgrade.*
 
+### 5.10 Who signs the Entity Configuration
+
+All subordinates serve their own Entity Configuration, including the Procivis issuers. They differ in who holds the federation key and signs it: the entity itself, or the registry on its behalf. So "self-hosted" and "registry-hosted" would be misleading names.
+
+Options:
+
+- **a. A mode stored in the `subordinates` table.** Rejected. It repeats what the registry already knows, and can drift from it as `roles` did.
+- **b. The registry account (chosen).** An entity has a registry account if and only if the registry signs its Entity Configuration.
+
+Having the registry sign is a stopgap for software without federation support. The Trust Anchor then holds the entity's private key, so the signature doesn't prove that the entity itself controls it. Only administrators can choose it, for now.
+
+**Adding a subordinate.** The UI fetches the Entity Configuration from the identifier:
+
+| What it finds | What it does |
+| --- | --- |
+| A valid one, signed by the entity's own key | Uses its keys (after the checks in 5.1). Creates no account |
+| None | Stops, since the identifier may be mistyped. An administrator can choose "Create an Entity Configuration for this entity", which creates the account and its keys |
+| One signed by a key in the entity's registry account | We created it earlier. Keeps the account and its keys, and continues as in an update |
+| An account exists, but another key signed it | Stops and shows both. The entity has probably started signing for itself |
+
+**Updating an Entity Configuration we created.** The administrator edits it with Edit:
+
+1. The metadata goes into the account, and the registry signs a new Entity Configuration with the **same key**. The Subordinate Statement's `jwks` therefore stays valid, and the statement is republished only if something in it changed.
+2. The entity still serves its old copy. The UI offers the new one for download and shows "waiting for the entity to install it" until the copy at the entity's address matches. The comparison ignores `iat` and `exp`, which change every time.
+3. Until then the old copy stays valid, so nothing breaks, but its metadata is out of date.
+
+Replacing the key is a separate action, because both the statement and the entity's copy have to change. It follows the key rotation steps in 5.1: both keys are in the statement until the new copy is in place.
+
+Today, the subordinate list's "get" link signs and publishes a new Entity Configuration every time it's opened, and creates a key if there is none. Publishing should happen on saving instead, and "get" should only download the current one. It should be shown only for entities with an account.
+
+**When the entity starts signing for itself:** add its own key to the statement, wait until it serves its own Entity Configuration, then remove the registry's key from the statement and delete the account.
+
 ## 6. Implementation plan
 
 1. **Entity types and tenants in this UI's database.** Done and merged to `main` on 16 December 2026. After deploying it, run `node scripts/migrate-roles.js`, then `--apply`. The dry run against production lists all 10 subordinates.
-2. **Hosting mode in the `subordinates` table,** detected when a subordinate is added and editable by administrators (5.2). Self-hosted subordinates then get no registry account (Q2).
+2. **Registry accounts only for the entities the registry signs for** (5.10). First change saving an edit: it now takes a missing account to mean that the identifier was changed, and would try to create a new account and subordinate. Then delete the 7 unused accounts (Q2).
 3. **Stop copying protocol metadata into statements:**
    - The role chips' fetch becomes a check that shows how the `.well-known` metadata differs from the Entity Configuration.
    - Statements carry only the vetted `federation_entity` fields (5.3) and any explicit overrides.
-   - For registry-hosted entities, the protocol metadata goes into the account metadata only.
+   - For entities with a registry account, the protocol metadata goes into the account metadata only.
 4. **Checks before publishing,** and a check report afterwards (5.1).
 5. **Migration of the 10 published statements.** Remove the protocol metadata copies and keep the vetted `federation_entity` fields. Like `migrate-roles.js`, it does a dry run first and changes things only with `--apply`. The stale overrides of the Shibboleth and Opintotodiste issuers were already removed (Q3). The migration removes the remaining copies, which currently have no effect, including hexaa's ineffective `oauth_authorization_server`.
 6. **After the Sphereon upgrade:**
@@ -312,9 +344,9 @@ A compromised subordinate key: remove it from the statement and republish at onc
 ## 7. Open questions
 
 - **Q1.** Which parameters does the Trust Anchor assert? *Decided (5.3):* `display_name`, `organization_name`, `organization_uri`, `policy_uri` and organisational `contacts` (the rulebook forbids personal data); for verifiers also `client_name`, `logo_uri`, `tos_uri` and `policy_uri`; for issuers `display`. They are described in the federation policy at the Trust Anchor's `policy_uri`. The other parameters are checked but not pinned. Still open: the two changes to DIIP v5 Appendix B in 5.3.
-- **Q2.** Do self-hosted subordinates need a registry account at all? Today the UI also creates a registry account for every subordinate it adds, and writes a copy of the metadata and an authority hint into it. *Proposal: create accounts only for registry-hosted subordinates (plan step 2), and delete the 7 unused accounts after a dry run.* Checked on 16 December 2026:
+- **Q2.** Do subordinates that sign their own Entity Configuration need a registry account at all? *Decided: no (5.10).* Today the UI also creates a registry account for every subordinate it adds, and writes a copy of the metadata and an authority hint into it. The 7 unused accounts are deleted after a dry run (plan step 2). Checked on 16 December 2026:
   - **The 3 Procivis issuers:** the account *is* the entity. The registry signs their Entity Configurations with keys it holds. Their `iss` and `sub` are the Procivis URLs (`https://procivis.staging.findy.fi/ssi/openid4vci/…`), not under `findy.trustregistry.eu`, and their `authority_hints` point to `https://findy.trustregistry.eu`. The registry also serves each one at `https://findy.trustregistry.eu/<account>/.well-known/openid-federation`, but resolvers never look there: they fetch an Entity Configuration from its `sub` plus `/.well-known/openid-federation`, which Procivis serves from its downloaded copy. One of the three copies is older than the registry's current version, but only `iat` and `exp` differ.
-  - **The 7 self-hosted subordinates:** the registry publishes nothing for the account (HTTP 404), but the account still holds full metadata copies, including the stale ones removed from the statements in Q3. The Shibboleth and Opintotodiste development accounts also hold registry keys (3 and 1). The subordinate list's "get" link for such an entity would create a registry key and a registry-signed Entity Configuration for an identifier the registry doesn't serve.
+  - **The 7 subordinates that sign their own:** the registry publishes nothing for the account (HTTP 404), but the account still holds full metadata copies, including the stale ones removed from the statements in Q3. The Shibboleth and Opintotodiste development accounts also hold registry keys (3 and 1). The subordinate list's "get" link for such an entity would create a registry key and a registry-signed Entity Configuration for an identifier the registry doesn't serve.
 - **Q3.** *Done, 16 December 2026:* the stale protocol metadata copies were deleted from the Shibboleth and both Opintotodiste statements, which were then republished and their chains verified.
 - **Q4.** After the upgrade, what statement lifetime? `exp` can't be left out, and the deployed server fixes it at one year. Upstream, it is a server setting, and the server renews statements itself (5.8). *Proposal: 24 hours, once the Procivis issuers fetch their Entity Configurations from the registry within each lifetime.*
 - **Q5.** *Decision: wait for the upgrade;* no patch to the deployed server.
