@@ -586,6 +586,10 @@ thead th.col-admin, td.admin { text-align: center; }
   margin: -0.5rem 0 0.75rem;
 }
 
+.list-error {
+  margin: 0 0 0.75rem;
+}
+
 /* ─── Tenant selector ─── */
 
 #tenant-area {

@@ -5,8 +5,8 @@ import session from 'express-session'
 import {ConnectSessionKnexStore} from 'connect-session-knex'
 import rateLimit from 'express-rate-limit'
 import bcrypt from 'bcryptjs'
-import { Admin } from '@findyfi/trustregistry-admin'
 import {db, initDb} from './db.js'
+import {AdminClient} from './lib/admin-client.js'
 import {safeFetch, isHttpsUrl, UnsafeUrlError} from './lib/safe-fetch.js'
 
 const apiUrl = process.env.API_URL
@@ -35,8 +35,9 @@ function parseTrustProxy(value = 'loopback') {
   return value
 }
 
-const oidf = new Admin(apiUrl)
-await oidf.authenticate(authUrl, clientId, clientSecret)
+const oidf = new AdminClient(apiUrl, {authUrl, clientId, clientSecret})
+// Not fatal: the auth server may be down only temporarily, and each request retries if needed
+await oidf.authenticate().catch(e => console.error(e))
 await initDb()
 
 const app = express();

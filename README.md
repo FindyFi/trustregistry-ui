@@ -17,7 +17,7 @@ Trust Registry API (API_URL)
 Auth Server (AUTH_URL)
 ```
 
-**Backend** (`index.js`) — Node.js/Express. Authenticates with the Trust Registry API using OAuth 2.0 client credentials at startup, then exposes a REST API consumed by the frontend. Handles session-based user authentication backed by a local database.
+**Backend** (`index.js`) — Node.js/Express. Authenticates with the Trust Registry API using OAuth 2.0 client credentials, renewing the access token as needed, and exposes a REST API consumed by the frontend. Handles session-based user authentication backed by a local database.
 
 **Frontend** (`public/`) — Vanilla HTML/CSS/JS. No build step. Displays a table of subordinate entities with add/edit/delete actions and auto-populates metadata by fetching each entity's `.well-known` endpoints.
 

@@ -26,6 +26,9 @@
     "Subordinates": {
         "fi": "Verkoston jäsenet"
     },
+    "Failed to load subordinates. Please try again later.": {
+        "fi": "Verkoston jäsenten lataaminen epäonnistui. Yritä myöhemmin uudelleen."
+    },
     "Add subordinate": {
         "fi": "Lisää jäsen"
     },

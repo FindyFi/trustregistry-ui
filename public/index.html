@@ -73,6 +73,7 @@
     <h2 lang="en">Subordinates</h2>
     <button id="add-btn" type="button" class="btn btn-primary">+ <span lang="en">Add subordinate</span></button>
    </div>
+   <p id="list-error" class="error list-error" role="alert" lang="en" hidden>Failed to load subordinates. Please try again later.</p>
    <div class="table-card">
     <table>
      <caption lang="en">Subordinates</caption>
@@ -589,6 +590,7 @@
     }
 
     const list = document.getElementById('list')
+    const listError = document.getElementById('list-error')
 
     // Each call gets a number; a load that a newer one has overtaken (e.g. quick
     // tenant switching) discards its results instead of adding rows to the table.
@@ -607,6 +609,10 @@
         subordinates = await resp.json()
       } catch (e) {
         console.error('Failed to load subordinates', e)
+        if (request === listRequest) {
+          list.replaceChildren() // don't leave another tenant's rows under the error
+          listError.hidden = false
+        }
         return
       }
       // fetch the statements in parallel rather than one row at a time
@@ -616,6 +622,7 @@
           .catch(() => ({}))
       ))
       if (request !== listRequest) return
+      listError.hidden = true
       list.replaceChildren(...subordinates.map((sub, i) => buildRow(sub, statements[i], i + 1)))
     }
 
