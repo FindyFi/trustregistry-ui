@@ -193,7 +193,7 @@ Older versions kept subordinates' tenants in `tenant-map.json` and recorded the 
 
 ```sh
 node scripts/migrate-roles.js           # shows what it would do
-node scripts/migrate-roles.js --apply   # makes the changes
+node scripts/migrate-roles.js --apply   # saves a backup (roles-backup-<time>.json) and makes the changes
 ```
 
 If `git pull` refuses because an untracked `package-lock.json` would be overwritten (deployments made before the lockfile was committed), run `rm package-lock.json` and pull again.

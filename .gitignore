@@ -177,4 +177,6 @@ dist
 
 # Runtime data (managed by the server)
 tenant-map.json
+tenant-map.json.imported
+roles-backup-*.json
 users.db

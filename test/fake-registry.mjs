@@ -1,5 +1,6 @@
 // In-memory stand-in for the Trust Registry admin API: only the endpoints this UI uses.
 // Usage: node test/fake-registry.mjs [port]   (port 0 = any free port; prints {"port": n})
+// POST /_fail-publish/<id> makes publishing that subordinate's statement fail once.
 // GET /_state returns the subordinates' stored metadata and how often each statement was published.
 import http from 'node:http'
 
@@ -11,6 +12,7 @@ const accountData = {root: {metadata: [], hints: [], keys: []}}
 const subordinates = []            // {id, identifier}
 const subData = {}                 // subordinate id -> {metadata: [], keys: []}
 const published = {}               // subordinate id -> number of publishes
+const failPublish = new Set()      // subordinate ids whose next publish fails
 
 // Subordinates as older versions of the UI left them: with a "roles" entry in the statement.
 // The tests put subordinate 10 in tenant t1 with a tenant-map.json.
@@ -18,6 +20,7 @@ for (const [sid, host, roles] of [
   ['10', 'old', {issuer: 'openid_credential_issuer', as: 'oauth_authorization_server'}],
   ['11', 'old2', {verifier: 'openid_credential_verifier'}],
   ['12', 'old3', {rp: 'openid_relying_party'}],
+  ['13', 'old4', {}],
 ]) {
   const identifier = `https://${host}.example`
   subordinates.push({id: sid, identifier})
@@ -51,6 +54,7 @@ const server = http.createServer(async (req, res) => {
 
   if (path[0] === 'token') return send(res, 200, {access_token: 'test-token', expires_in: 300})
   if (path[0] === '_state') return send(res, 200, {published, subData})
+  if (path[0] === '_fail-publish') { failPublish.add(path[1]); return send(res, 200, {ok: true}) }
   if (path[0] === 'accounts') {
     if (m === 'GET') return send(res, 200, {accounts})
     if (m === 'POST') {
@@ -110,6 +114,7 @@ const server = http.createServer(async (req, res) => {
       if (m === 'DELETE') { d.keys = d.keys.filter(e => e.id !== path[3]); return send(res, 200, {ok: true}) }
     }
     if (path[2] === 'statement') {
+      if (m === 'POST' && failPublish.delete(sid)) return send(res, 500, {error: 'publishing failed'})
       if (m === 'POST') { published[sid] = (published[sid] || 0) + 1; return send(res, 200, 'jwt') }
       const sub = subordinates.find(s => s.id === sid)
       return send(res, 200, {sub: sub.identifier, metadata: Object.fromEntries(d.metadata.map(e => [e.key, e.metadata]))})

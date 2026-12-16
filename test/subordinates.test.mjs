@@ -1,7 +1,7 @@
 // Subordinates' tenants and entity types in the database, against the fake registry.
 import assert from 'node:assert/strict'
 import {existsSync} from 'node:fs'
-import {writeFile} from 'node:fs/promises'
+import {readFile, readdir, writeFile} from 'node:fs/promises'
 import path from 'node:path'
 import {after, before, describe, it} from 'node:test'
 import {Client, addUser, appEnv, dbRows, freePort, makeWorkDir, runScript, startApp, startFakeRegistry} from './helpers.mjs'
@@ -132,15 +132,39 @@ describe('subordinates table', () => {
   })
 
   it('migrates the remaining "roles" entries with scripts/migrate-roles.js', async () => {
+    const backups = async () => (await readdir(work.dir)).filter(name => name.startsWith('roles-backup-'))
     const dry = runScript(work.dir, env, 'scripts/migrate-roles.js')
     assert.equal(dry.code, 0, dry.output)
     assert.match(dry.output, /^12 https:\/\/old3\.example/m)
     assert.doesNotMatch(dry.output, /^1[01] /m)
-    assert.match(dry.output, /1 subordinate\(s\) to migrate/)
+    assert.match(dry.output, /^13 https:\/\/old4\.example/m)
+    assert.match(dry.output, /leave the entity types unrecorded/)
+    assert.match(dry.output, /2 subordinate\(s\) to migrate/)
+    assert.deepEqual(await backups(), [], 'the dry run saves no backup')
     assert.ok((await subMetadataKeys(registry, '12')).includes('roles'), 'the dry run must not change anything')
+
+    // publishing the first one fails: the script stops, says so and leaves the rest alone
+    await fetch(`${registry.url}/_fail-publish/12`, {method: 'POST'})
+    const failed = runScript(work.dir, env, 'scripts/migrate-roles.js', ['--apply'])
+    assert.equal(failed.code, 1, failed.output)
+    assert.match(failed.output, /Stopped at https:\/\/old3\.example/)
+    assert.ok((await subMetadataKeys(registry, '13')).includes('roles'))
+    const [backupFile] = await backups()
+    const backup = JSON.parse(await readFile(path.join(work.dir, backupFile), 'utf8'))
+    assert.deepEqual(backup.map(sub => sub.id), ['12', '13'])
+    assert.deepEqual(backup[0].metadata.find(m => m.key === 'roles').metadata, {rp: 'openid_relying_party'})
+    assert.equal(backup[0].jwks[0].key.kid, 'k12')
+
+    // the recovery the script tells about: saving in the UI republishes
+    const {json: list} = await admin.get('/api/subordinates')
+    const sub12 = list.find(sub => sub.id === '12')
+    assert.equal((await admin.put('/api/subordinates/12', sub12)).status, 200)
 
     const apply = runScript(work.dir, env, 'scripts/migrate-roles.js', ['--apply'])
     assert.equal(apply.code, 0, apply.output)
+    assert.equal(entityTypes(work.dir, 13), null, 'an empty roles entry records nothing')
+    assert.ok(!(await subMetadataKeys(registry, '13')).includes('roles'))
+    assert.equal((await registry.state()).published['13'], 1)
     assert.deepEqual(entityTypes(work.dir, 12), ['openid_relying_party'])
     assert.ok(!(await subMetadataKeys(registry, '12')).includes('roles'))
     assert.equal((await registry.state()).published['12'], 1)
