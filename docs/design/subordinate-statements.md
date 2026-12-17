@@ -336,7 +336,7 @@ The subordinate list's "get" link downloads the published Entity Configuration, 
    - Statements carry only the parameters in 5.3. The server leaves out everything else, and the edit form lists the old copies that saving removes.
    - For entities with a registry account, the protocol metadata goes into the account metadata only.
 4. **Checks before publishing,** and a check report afterwards (5.1).
-5. **Migration of the 10 published statements.** Remove the protocol metadata copies and keep the vetted `federation_entity` fields. Like `migrate-roles.js`, it does a dry run first and changes things only with `--apply`. The stale overrides of the Shibboleth and Opintotodiste issuers were already removed (Q3). The migration removes the remaining copies, which currently have no effect, including hexaa's ineffective `oauth_authorization_server`.
+5. **Migration of the 10 published statements.** `scripts/trim-statements.js` keeps only the parameters in 5.3 and drops blank values. It copies an issuer's `display` from its Entity Configuration if the statement has none (the Shibboleth and both Opintotodiste issuers). Like `migrate-roles.js`, it does a dry run first and changes things only with `--apply`. The dry run also shows what changes in the resolved metadata.
 6. **After the Sphereon upgrade:**
    - `metadata_policy_crit` is fixed;
    - a short lifetime, with the server's automatic renewal, once the Procivis issuers fetch their Entity Configurations often enough;

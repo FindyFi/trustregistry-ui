@@ -2,6 +2,7 @@
 // of an entity's .well-known metadata that replaced copying it.
 import assert from 'node:assert/strict'
 import {after, before, describe, it} from 'node:test'
+import {splitMetadata} from '../lib/statement-metadata.js'
 import {makeKey, signEntityConfiguration} from './entity-configurations.mjs'
 import {Client, addUser, appEnv, freePort, makeWorkDir, startApp, startFakeRegistry} from './helpers.mjs'
 
@@ -34,6 +35,18 @@ const ASSERTED = {
   },
   openid_credential_issuer: {display: [{name: 'Shop', locale: 'en'}]},
 }
+
+describe('splitMetadata', () => {
+  it('leaves out blank values, which would hide the entity\'s own', () => {
+    assert.deepEqual(splitMetadata({
+      federation_entity: {display_name: 'A', policy_uri: ' ', contacts: ['']},
+      openid_credential_issuer: {display: []},
+    }), {
+      asserted: {federation_entity: {display_name: 'A'}},
+      leftOut: ['federation_entity.policy_uri', 'federation_entity.contacts', 'openid_credential_issuer'],
+    })
+  })
+})
 
 describe('statement metadata', () => {
   let registry, work, app, admin

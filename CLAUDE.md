@@ -12,7 +12,7 @@ Admin UI and Express backend for the OpenID Federation Trust Anchor `https://fin
 - `lib/well-known.js`: fetches an entity's protocol metadata and compares it with its Entity Configuration.
 - `lib/subordinate-info.js`: reads and writes the `subordinates` table.
 - `public/`: the frontend, with no build step. `index.html` has the JavaScript inline.
-- `scripts/`: `add-user.js`, and `migrate-roles.js` and `delete-unused-accounts.js` (dry runs unless `--apply`).
+- `scripts/`: `add-user.js`, and `migrate-roles.js`, `delete-unused-accounts.js` and `trim-statements.js` (dry runs unless `--apply`).
 - `test/`: `npm test`. It runs against `test/fake-registry.mjs`, never a real registry. `test/fake-web.mjs` sends requests for `https://*.example` to it.
 - `docs/design/subordinate-statements.md`: what the Trust Anchor signs in Subordinate Statements, with the decisions made and the options considered.
 

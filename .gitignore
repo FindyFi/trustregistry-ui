@@ -180,4 +180,5 @@ tenant-map.json
 tenant-map.json.imported
 roles-backup-*.json
 accounts-backup-*.json
+statements-backup-*.json
 users.db

@@ -202,6 +202,17 @@ If `git pull` refuses because an untracked `package-lock.json` would be overwrit
 
 The session cookie gets the `Secure` flag only when nginx passes `X-Forwarded-Proto` (see the nginx configuration above). On an older deployment, add `proxy_set_header X-Forwarded-Proto $scheme;` to the `location /` block in `/etc/nginx/conf.d/<hostname>.conf` and run `sudo systemctl reload nginx`.
 
+### Trimming the published statements
+
+Older versions copied entities' own metadata into their Subordinate Statements. To keep only the parameters the Trust Anchor asserts, and to add issuers' missing `display` from their Entity Configurations, run (with the environment variables set):
+
+```sh
+node scripts/trim-statements.js           # shows what it would change, and what wallets would see differently
+node scripts/trim-statements.js --apply   # saves a backup (statements-backup-<time>.json) and makes the changes
+```
+
+The new version must be running first: older ones fill the edit form from the statement, so saving an entity the registry signs for would strip its Entity Configuration. If the script stops, fix the problem and run it again.
+
 ### Deleting unused registry accounts
 
 Older versions created a registry account for every subordinate, also for those that sign their own Entity Configuration. To delete the unused accounts, run this on the server, in the app's directory (with the environment variables set):

@@ -14,6 +14,8 @@ const accountData = {root: {metadata: [], hints: [], keys: []}}
 const subordinates = []            // {id, identifier}
 const subData = {}                 // subordinate id -> {metadata: [], keys: []}
 const published = {}               // subordinate id -> number of publishes
+const statements = {}              // identifier -> the published Subordinate Statement
+const taKey = makeKey('ta')
 const web = new Map()             // host/path -> body, what the entities serve
 const privateKeys = {}            // kid -> {publicJwk, privateJwk} of the keys the registry holds
 const failPublish = new Set()      // subordinate ids whose next publish fails
@@ -67,7 +69,8 @@ const server = http.createServer(async (req, res) => {
     }
     // the registry's public server: the Entity Configurations it has published for its accounts
     const account = /^ta\.example\/([^/]+)\/\.well-known\/openid-federation$/.exec(page)?.[1]
-    const body = account ? accountData[account]?.published : web.get(page)
+    const body = page === 'ta.example/fetch' ? statements[url.searchParams.get('sub')]
+      : account ? accountData[account]?.published : web.get(page)
     if (!body) return send(res, 404, {error: 'not found'})
     res.writeHead(200, {'Content-Type': 'application/entity-statement+jwt'})
     return res.end(body)
@@ -145,8 +148,16 @@ const server = http.createServer(async (req, res) => {
     }
     if (path[2] === 'statement') {
       if (m === 'POST' && failPublish.delete(sid)) return send(res, 500, {error: 'publishing failed'})
-      if (m === 'POST') { published[sid] = (published[sid] || 0) + 1; return send(res, 200, 'jwt') }
       const sub = subordinates.find(s => s.id === sid)
+      if (m === 'POST') {
+        published[sid] = (published[sid] || 0) + 1
+        statements[sub.identifier] = signEntityConfiguration(sub.identifier, taKey, {
+          iss: 'https://ta.example',
+          keys: d.keys.map(e => e.key),
+          metadata: Object.fromEntries(d.metadata.map(e => [e.key, e.metadata])),
+        })
+        return send(res, 200, 'jwt')
+      }
       return send(res, 200, {sub: sub.identifier, metadata: Object.fromEntries(d.metadata.map(e => [e.key, e.metadata]))})
     }
   }
