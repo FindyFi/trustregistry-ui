@@ -37,6 +37,10 @@ export async function initDb() {
     })
     console.log('Created subordinates table')
   }
+  if (!await db.schema.hasColumn('subordinates', 'checks')) {
+    // JSON {checked_at, findings} of the latest check; null = not checked since the subordinate was last saved
+    await db.schema.alterTable('subordinates', t => { t.text('checks').nullable() })
+  }
   await importTenantMap()
 }
 

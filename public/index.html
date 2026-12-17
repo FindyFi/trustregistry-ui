@@ -71,7 +71,11 @@
   <main>
    <div class="list-header">
     <h2 lang="en">Subordinates</h2>
-    <button id="add-btn" type="button" class="btn btn-primary">+ <span lang="en">Add subordinate</span></button>
+    <div class="list-actions">
+     <span id="last-checked" class="last-checked" hidden><span lang="en">Checked</span> <time></time></span>
+     <button id="check-btn" type="button" class="btn btn-outline" title="Check the Trust Chains and links of the listed subordinates"><span lang="en">Check now</span></button>
+     <button id="add-btn" type="button" class="btn btn-primary">+ <span lang="en">Add subordinate</span></button>
+    </div>
    </div>
    <div id="list-error" class="error list-error" role="alert" hidden>
     <span id="list-error-text"></span>
@@ -240,10 +244,11 @@
     </fieldset>
    </div>
    <p id="add-error" class="error drawer-error" hidden></p>
-   <!-- the administrator's choices when it isn't clear who signs the Entity Configuration -->
+   <!-- the administrator's choices when it isn't clear who signs the Entity Configuration, or a check fails -->
    <div id="signer-choice" class="signer-choice" hidden>
     <button type="button" id="choose-create" class="btn btn-outline" data-choice="create" hidden><span lang="en">Create an Entity Configuration for this entity</span></button>
     <button type="button" id="choose-own" class="btn btn-outline" data-choice="own" hidden><span lang="en">Use the entity's own keys</span></button>
+    <button type="button" id="choose-anyway" class="btn btn-outline" hidden><span lang="en">Save anyway</span></button>
    </div>
    <div class="drawer-footer">
     <button type="submit" id="submit" class="btn btn-primary">
@@ -694,15 +699,22 @@
     const signerChoice = document.getElementById('signer-choice')
     const chooseCreate = document.getElementById('choose-create')
     const chooseOwn = document.getElementById('choose-own')
+    const chooseAnyway = document.getElementById('choose-anyway')
+    // the choices made so far for this submission: one can lead to the next
+    let choices = {}
     // shows the choice that answers the server's error code, if any; only administrators can choose
     function showSignerChoice(code) {
       const isAdmin = !!currentUser?.isAdmin
       chooseCreate.hidden = !isAdmin || code !== 'no_entity_configuration'
       chooseOwn.hidden = !isAdmin || code !== 'signed_by_other_key'
-      signerChoice.hidden = chooseCreate.hidden && chooseOwn.hidden
+      chooseAnyway.hidden = !isAdmin || code !== 'broken_chain'
+      signerChoice.hidden = chooseCreate.hidden && chooseOwn.hidden && chooseAnyway.hidden
     }
     chooseCreate.onclick = chooseOwn.onclick = function () {
-      if (addForm.reportValidity()) saveSubordinate(this.dataset.choice)
+      if (addForm.reportValidity()) saveSubordinate({...choices, entity_configuration: this.dataset.choice})
+    }
+    chooseAnyway.onclick = () => {
+      if (addForm.reportValidity()) saveSubordinate({...choices, ignore_checks: true})
     }
 
     addForm.onsubmit = function (e) {
@@ -710,7 +722,8 @@
       saveSubordinate()
     }
 
-    async function saveSubordinate(entityConfiguration) {
+    async function saveSubordinate(chosen = {}) {
+      choices = chosen
       addError.hidden = true
       showSignerChoice(null)
       // which metadata this UI fetches and checks for the entity; kept in this UI's database, not published
@@ -724,7 +737,7 @@
           entity_types: entityTypes,
           jwks: JSON.parse(addForm.jwks.value),
           metadata: JSON.parse(addForm.metadata.value),
-          entity_configuration: entityConfiguration
+          ...choices
         })
       }
       if (hiddenId.value) {
@@ -816,6 +829,79 @@
         loadStatement(sub, rows[i].querySelector('td.statement'))
         if (sub.registry_signed) loadInstallStatus(sub, rows[i].querySelector('td.config'))
       })
+      listed = subordinates.map((sub, i) => ({sub, cell: rows[i].querySelector('td.name')}))
+      for (const {sub, cell} of listed) if (sub.checks) showChecks(sub, cell)
+      showLastChecked()
+      // saving a subordinate clears its old results
+      runChecks(listed.filter(({sub}) => !sub.checks))
+    }
+
+    let listed = [] // the rows in the table, as {sub, cell}
+    const checkBtn = document.getElementById('check-btn')
+    checkBtn.onclick = () => runChecks(listed)
+
+    // A few at a time, since each check fetches several pages
+    async function runChecks(entries) {
+      const queue = [...entries]
+      if (!queue.length) return
+      checkBtn.disabled = true
+      const worker = async () => {
+        for (let entry; (entry = queue.shift());) await runCheck(entry)
+      }
+      await Promise.all([worker(), worker(), worker(), worker()])
+      checkBtn.disabled = false
+      showLastChecked()
+    }
+
+    async function runCheck({sub, cell}) {
+      if (!cell.isConnected) return // the list was reloaded
+      cell.querySelector('.findings')?.remove()
+      const spinner = document.createElement('span')
+      spinner.className = 'spinner spinner-dark'
+      cell.append(spinner)
+      try {
+        const resp = await request(`./api/subordinates/${encodeURIComponent(sub.id)}/check`, {method: 'POST'})
+        if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || `HTTP ${resp.status}`)
+        sub.checks = await resp.json()
+        showChecks(sub, cell)
+      } catch (e) {
+        console.error(`Failed to check ${sub.identifier}`, e)
+        sub.checks = null
+        showFindings(cell, [{level: 'warning', message: 'could not be checked', detail: e.message}])
+      } finally {
+        spinner.remove()
+      }
+    }
+
+    // The list's Config column already tells about an Entity Configuration that isn't installed
+    const showChecks = (sub, cell) => showFindings(cell, sub.checks.findings.filter(({code}) => code !== 'not_installed'))
+
+    function showFindings(cell, findings) {
+      cell.querySelector('.findings')?.remove()
+      if (!findings.length) return
+      const list = document.createElement('ul')
+      list.className = 'findings'
+      for (const {level, message, detail} of findings) {
+        const item = document.createElement('li')
+        item.className = `finding-${level}`
+        item.append(textSpan(message))
+        if (detail) {
+          const more = document.createElement('span')
+          more.className = 'detail'
+          more.textContent = detail
+          item.append(' ', more)
+        }
+        list.append(item)
+      }
+      cell.append(list)
+    }
+
+    // The time of the oldest result in the list
+    function showLastChecked() {
+      const times = listed.map(({sub}) => sub.checks?.checked_at).filter(Boolean).sort()
+      const elem = document.getElementById('last-checked')
+      elem.hidden = !times.length
+      if (times.length) elem.querySelector('time').textContent = new Date(times[0]).toLocaleString()
     }
 
     // The registry signs this entity's Entity Configuration, but the entity serves a copy of it:

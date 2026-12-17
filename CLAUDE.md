@@ -5,14 +5,15 @@ Admin UI and Express backend for the OpenID Federation Trust Anchor `https://fin
 ## Layout
 
 - `index.js`: all HTTP routes.
-- `db.js`: Knex on SQLite or Postgres. Tables: `users`, `sessions`, and `subordinates` (each subordinate's tenant and entity types).
+- `db.js`: Knex on SQLite or Postgres. Tables: `users`, `sessions`, and `subordinates` (each subordinate's tenant, entity types and latest check results).
 - `lib/entity-configuration.js`: fetches and checks Entity Configurations, and tells whose key signed them.
 - `lib/safe-fetch.js`: fetches external URLs (https only, public addresses only).
 - `lib/statement-metadata.js`: the list of parameters that Subordinate Statements may carry.
+- `lib/subordinate-checks.js`: checks the Trust Chain before publishing, and published statements for the list and the daily report. Its messages need Finnish translations.
 - `lib/well-known.js`: fetches an entity's protocol metadata and compares it with its Entity Configuration.
 - `lib/subordinate-info.js`: reads and writes the `subordinates` table.
 - `public/`: the frontend, with no build step. `index.html` has the JavaScript inline.
-- `scripts/`: `add-user.js`, and `migrate-roles.js`, `delete-unused-accounts.js` and `trim-statements.js` (dry runs unless `--apply`).
+- `scripts/`: `add-user.js`, `check-subordinates.js` (the daily report; writes only to the app's database), and `migrate-roles.js`, `delete-unused-accounts.js` and `trim-statements.js` (dry runs unless `--apply`).
 - `test/`: `npm test`. It runs against `test/fake-registry.mjs`, never a real registry. `test/fake-web.mjs` sends requests for `https://*.example` to it.
 - `docs/design/subordinate-statements.md`: what the Trust Anchor signs in Subordinate Statements, with the decisions made and the options considered.
 

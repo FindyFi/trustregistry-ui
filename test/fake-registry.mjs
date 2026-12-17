@@ -21,6 +21,7 @@ const privateKeys = {}            // kid -> {publicJwk, privateJwk} of the keys 
 const failPublish = new Set()      // subordinate ids whose next publish fails
 
 // Subordinates as older versions of the UI left them: with a "roles" entry in the statement.
+// 10 and 11 serve an Entity Configuration, the others nothing.
 // The tests put subordinate 10 in tenant t1 with a tenant-map.json.
 for (const [sid, host, roles] of [
   ['10', 'old', {issuer: 'openid_credential_issuer', as: 'oauth_authorization_server'}],
@@ -29,13 +30,15 @@ for (const [sid, host, roles] of [
   ['13', 'old4', {}],
 ]) {
   const identifier = `https://${host}.example`
+  const key = makeKey('k' + sid)
+  if (sid < '12') web.set(`${host}.example/.well-known/openid-federation`, signEntityConfiguration(identifier, key))
   subordinates.push({id: sid, identifier})
   subData[sid] = {
     metadata: [
       {id: id(), key: 'federation_entity', metadata: {display_name: host}},
       {id: id(), key: 'roles', metadata: roles},
     ],
-    keys: [{id: id(), key: {kty: 'EC', crv: 'P-256', x: 'x', y: 'y', kid: 'k' + sid, alg: 'ES256'}}],
+    keys: [{id: id(), key: key.publicJwk}],
   }
   accounts.push({id: id(), username: host + 'acc', identifier})
   accountData[host + 'acc'] = {metadata: [], hints: [], keys: []}

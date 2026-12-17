@@ -250,5 +250,56 @@
     },
     "❌": {
         "fi": "❌"
+    },
+    "Its Entity Configuration could not be read": {
+        "fi": "Sen omaa määritystä (Entity Configuration) ei voitu lukea"
+    },
+    "Its Entity Configuration is not valid": {
+        "fi": "Sen oma määritys (Entity Configuration) ei ole kelvollinen"
+    },
+    "The key that signs its Entity Configuration is not in our statement": {
+        "fi": "Avain, jolla sen oma määritys on allekirjoitettu, puuttuu antamastamme määrityksestä"
+    },
+    "Its authority_hints don't include our Trust Anchor": {
+        "fi": "Sen authority_hints ei sisällä meidän luottamusankkuriamme"
+    },
+    "We have not published a statement about it": {
+        "fi": "Emme ole julkaisseet siitä määritystä"
+    },
+    "Our statement has expired": {
+        "fi": "Antamamme määritys on vanhentunut"
+    },
+    "Our statement expires soon": {
+        "fi": "Antamamme määritys vanhenee pian"
+    },
+    "Its copy of the Entity Configuration that we signed expires soon": {
+        "fi": "Sen kopio allekirjoittamastamme omasta määrityksestä vanhenee pian"
+    },
+    "It does not serve the latest Entity Configuration that we signed": {
+        "fi": "Se ei tarjoa uusinta allekirjoittamaamme omaa määritystä"
+    },
+    "Its Entity Configuration has keys that are not in our statement": {
+        "fi": "Sen omassa määrityksessä on avaimia, jotka puuttuvat antamastamme määrityksestä"
+    },
+    "Our statement has keys that are not in its Entity Configuration": {
+        "fi": "Antamassamme määrityksessä on avaimia, jotka puuttuvat sen omasta määrityksestä"
+    },
+    "Its Entity Configuration lacks some of the selected roles": {
+        "fi": "Sen omasta määrityksestä puuttuu osa valituista rooleista"
+    },
+    "A link does not work": {
+        "fi": "Linkki ei toimi"
+    },
+    "Our statement overrides a different value of its own": {
+        "fi": "Antamamme määritys korvaa sen oman, erilaisen arvon"
+    },
+    "Checked": {
+        "fi": "Tarkistettu"
+    },
+    "Check now": {
+        "fi": "Tarkista nyt"
+    },
+    "Save anyway": {
+        "fi": "Tallenna silti"
     }
 }

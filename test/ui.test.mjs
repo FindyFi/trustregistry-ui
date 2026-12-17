@@ -126,6 +126,35 @@ describe('subordinate form', async () => {
     assert.deepEqual(await row(identifier).locator('td.config a[lang=en]').allInnerTexts(), ['target'])
   })
 
+  it('shows what the checks find, and lets an administrator save anyway', {skip}, async () => {
+    const identifier = 'https://own.example'
+    const findings = row(identifier).locator('.findings [lang=en]')
+    const recheck = async () => {
+      const done = page.waitForResponse(r => r.url().endsWith('/check') && r.request().method() === 'POST')
+      await page.click('#check-btn:enabled')
+      await done
+    }
+    await page.waitForSelector('#check-btn:enabled')
+    await page.waitForSelector('#last-checked', {state: 'visible'})
+    assert.equal(await findings.count(), 0, 'a new subordinate is checked by itself')
+
+    await registry.serve(identifier, signEntityConfiguration(identifier, makeKey('other')))
+    await recheck()
+    await findings.first().waitFor()
+    assert.equal(await findings.first().innerText(), 'The key that signs its Entity Configuration is not in our statement')
+    await page.waitForSelector('#check-btn:enabled')
+    if (process.env.SCREENSHOTS) await page.screenshot({path: `${process.env.SCREENSHOTS}/findings.png`, fullPage: true})
+
+    await row(identifier).locator('button.edit').click()
+    await page.click('#submit')
+    await page.waitForSelector('#choose-anyway', {state: 'visible'})
+    assert.match(await page.innerText('#add-error'), /The Trust Chain would not work/)
+    const request = page.waitForRequest(r => r.method() === 'PUT')
+    await page.click('#choose-anyway')
+    assert.equal(JSON.parse((await request).postData()).ignore_checks, true)
+    await page.waitForSelector('#add.shown', {state: 'detached'})
+  })
+
   it('raises no errors on the page', {skip}, () => {
     assert.deepEqual(pageErrors, [])
   })

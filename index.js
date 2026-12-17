@@ -9,6 +9,7 @@ import {db, initDb} from './db.js'
 import {fetchEntityConfiguration, fetchPublished, parseEntityConfiguration, sameContent, shareKey} from './lib/entity-configuration.js'
 import {isHttpsUrl, UnsafeUrlError} from './lib/safe-fetch.js'
 import {splitMetadata} from './lib/statement-metadata.js'
+import {chainProblems, checkSubordinate, readEntityConfiguration} from './lib/subordinate-checks.js'
 import {fetchWellKnown, metadataDifferences} from './lib/well-known.js'
 import {
   allSubordinateInfo, subordinateInfo, subordinateTenant, subordinateTenants, updateSubordinateInfo,
@@ -334,7 +335,7 @@ app.get('/api/configuration/:id', async (req, res) => {
 app.get('/api/subordinates', async (req, res) => {
   try {
     const info = await allSubordinateInfo()
-    const infoOf = sub => info.get(String(sub.id)) || {tenant: null, entityTypes: null}
+    const infoOf = sub => info.get(String(sub.id)) || {tenant: null, entityTypes: null, checks: null}
     const tenant = req.session.isAdmin ? (req.query.tenant || null) : req.session.tenantUsername
     let results = await oidf.getSubordinates()
     const accounts = await oidf.accounts()
@@ -356,6 +357,7 @@ app.get('/api/subordinates', async (req, res) => {
         sub.jwks.push(entry.key)
       }
       sub.tenant = infoOf(sub).tenant
+      sub.checks = infoOf(sub).checks
       const acc = accounts.find(a => a.identifier === sub.identifier)
       sub.registry_signed = await isRegistrySigned(acc, sub.jwks)
       // metadata is what saving takes: for an entity the registry signs for, everything in its Entity
@@ -397,6 +399,28 @@ app.get('/api/subordinates/:id/entity-configuration', async (req, res) => {
     res.json({registry_signed: true, published: true, installed, problem})
   } catch (e) {
     if (e instanceof UnsafeUrlError) return res.status(400).json({error: e.message})
+    serverError(res, e)
+  }
+})
+
+// Checks a subordinate's Trust Chain and what our statement asserts about it, and keeps the result for
+// the list. scripts/check-subordinates.js does the same for all of them.
+app.post('/api/subordinates/:id/check', async (req, res) => {
+  try {
+    if (!await canAccessSubordinate(req, req.params.id)) return res.status(403).json({error: 'Forbidden'})
+    const sub = await findSubordinateById(req.params.id)
+    if (!sub) return res.status(404).json({error: `Subordinate ${req.params.id} not found`})
+    const acc = await getAccountByIdentifier(oidf, sub.identifier)
+    const findings = await checkSubordinate(sub.identifier, {
+      trustAnchor: publicUrl,
+      registryKeys: acc ? await oidf.getKeys(accountName(acc)) : [],
+      accountName: acc && accountName(acc),
+      entityTypes: (await subordinateInfo(sub.id)).entityTypes,
+    })
+    const checks = {checked_at: new Date().toISOString(), findings}
+    await updateSubordinateInfo(sub.id, {checks})
+    res.json(checks)
+  } catch (e) {
     serverError(res, e)
   }
 })
@@ -444,6 +468,7 @@ app.post('/api/subordinates', async (req, res) => {
       keys = json.jwks?.length ? json.jwks : signer.keys
       const ownKeyError = jwksError(keys)
       if (ownKeyError) return res.status(422).json({error: ownKeyError})
+      if (refuseBrokenChain(req, res, chainProblems(signer.config, keys, publicUrl))) return
     }
     const signingKey = account ? await registrySigningKey(account, keys) : null
 
@@ -501,8 +526,13 @@ app.put('/api/subordinates/:id', async (req, res) => {
     if (!req.session.isAdmin && (registrySigned || await isRegistrySigned(acc, oldKeys))) {
       return res.status(403).json({error: 'The registry signs this entity\'s Entity Configuration, so only administrators can change it'})
     }
+    // The entity may not serve a registry-signed one yet, or an outdated one that saving replaces
+    const problems = chainProblems(await readEntityConfiguration(existing.identifier), keys, publicUrl)
+      .filter(({code}) => !registrySigned || code === 'signing_key_missing')
+    if (refuseBrokenChain(req, res, problems)) return
     // chosen before anything is deleted, since it fails if there is no usable key
     const signingKey = registrySigned ? await registrySigningKey(acc, keys) : null
+    await updateSubordinateInfo(subId, {checks: null}) // the latest check is of the old statement
     results['Deleted subordinate metadata'] = await deleteSubordinateMetadata(oidf, subId)
     results['Deleted subordinate JWKS'] = await deleteSubordinateKeySets(oidf, subId)
     results['Subordinate key sets'] = await addSubordinateJWKS(oidf, subId, keys)
@@ -649,7 +679,7 @@ async function isRegistrySigned(acc, keys) {
 // Decides who signs the Entity Configuration of an entity that is being added (design note, 5.10).
 // choice is the administrator's answer when that isn't clear: "create" has the registry sign one,
 // "own" trusts the entity's own key although the registry has keys for it too.
-// Returns {registry: true}, {keys} (the entity's own), or {status, error, code}.
+// Returns {registry: true}, {keys, config} (the entity's own), or {status, error, code}.
 async function chooseSigner(req, identifier, acc, choice) {
   const adminOnly = {status: 403, error: 'Only administrators can have the registry sign an Entity Configuration'}
   if (choice === 'create' && !req.session.isAdmin) return adminOnly
@@ -675,7 +705,18 @@ async function chooseSigner(req, identifier, acc, choice) {
         `but its Entity Configuration is signed by another key (${config.signer.kid}). It may have started signing for itself.`,
     }
   }
-  return {keys: config.payload.jwks.keys}
+  return {keys: config.payload.jwks.keys, config}
+}
+
+// Refuses to publish a statement whose Trust Chain wouldn't work. An administrator can still do it with
+// ignore_checks, for example to remove a compromised key before the entity has replaced it.
+// Returns whether it sent a response.
+function refuseBrokenChain(req, res, problems) {
+  if (!problems.length || (req.session.isAdmin && req.body.ignore_checks === true)) return false
+  const reasons = problems.map(({message, detail}) => `${message}${detail ? ` (${detail})` : ''}.`).join(' ')
+  const who = req.session.isAdmin ? '' : ' Only an administrator can save it anyway.'
+  res.status(422).json({error: `The Trust Chain would not work. ${reasons}${who}`, code: 'broken_chain', problems})
+  return true
 }
 
 // The registry's key to sign an entity's Entity Configuration with. It must be one of keys, those in

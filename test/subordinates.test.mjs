@@ -160,7 +160,8 @@ describe('subordinates table', () => {
     // the recovery the script tells about: saving in the UI republishes
     const {json: list} = await admin.get('/api/subordinates')
     const sub12 = list.find(sub => sub.id === '12')
-    assert.equal((await admin.put('/api/subordinates/12', sub12)).status, 200)
+    assert.equal((await admin.put('/api/subordinates/12', sub12)).json.code, 'broken_chain', 'it serves no Entity Configuration')
+    assert.equal((await admin.put('/api/subordinates/12', {...sub12, ignore_checks: true})).status, 200)
 
     const apply = runScript(work.dir, env, 'scripts/migrate-roles.js', ['--apply'])
     assert.equal(apply.code, 0, apply.output)

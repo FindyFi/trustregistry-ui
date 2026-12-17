@@ -142,6 +142,8 @@ Options:
   - the Entity Configuration is signed by a key that isn't in our statement, which means the chain is broken;
   - the Entity Configuration lists keys that aren't in our statement, which means a rotation is under way.
 
+  An administrator can publish a statement that fails the checks, after seeing why: a compromised key has to be removed at once, even if the entity still signs with it. For an entity the registry signs for, only the signing key is checked, since saving is what replaces an outdated copy.
+
 **Key rotation:**
 
 1. The entity adds its new key to its Entity Configuration and keeps signing with the old one.
@@ -335,8 +337,16 @@ The subordinate list's "get" link downloads the published Entity Configuration, 
    - The role chips' fetch becomes a check that shows how the `.well-known` metadata differs from the Entity Configuration.
    - Statements carry only the parameters in 5.3. The server leaves out everything else, and the edit form lists the old copies that saving removes.
    - For entities with a registry account, the protocol metadata goes into the account metadata only.
-4. **Checks before publishing,** and a check report afterwards (5.1).
-5. **Migration of the 10 published statements.** `scripts/trim-statements.js` keeps only the parameters in 5.3 and drops blank values. It copies an issuer's `display` from its Entity Configuration if the statement has none (the Shibboleth and both Opintotodiste issuers). Like `migrate-roles.js`, it does a dry run first and changes things only with `--apply`. The dry run also shows what changes in the resolved metadata.
+4. **Checks before publishing,** and a check report afterwards (5.1). Implemented in `lib/subordinate-checks.js`. The subordinate list shows the findings, and `scripts/check-subordinates.js` updates them when run daily. Besides the two conditions in 5.1, it reports:
+   - an Entity Configuration that is missing, not valid or without our Trust Anchor in `authority_hints`;
+   - keys in our statement that the Entity Configuration no longer lists (step 3 of a key rotation);
+   - statements, and copies of Entity Configurations we signed, with less than a tenth of their lifetime left;
+   - recorded entity types that the Entity Configuration lacks (5.4);
+   - asserted values that differ from the entity's own, as notes, since they can be deliberate;
+   - asserted links that don't work or are placeholders, in the resolved metadata.
+
+   It doesn't yet flag changes in the parameters we don't assert, such as `description` (5.3).
+5. **Migration of the 10 published statements.** Run in production on 17 December 2026, and all 10 statements and their chains were verified. `scripts/trim-statements.js` keeps only the parameters in 5.3 and drops blank values. It copies an issuer's `display` from its Entity Configuration if the statement has none (the Shibboleth and both Opintotodiste issuers). Like `migrate-roles.js`, it does a dry run first and changes things only with `--apply`. The dry run also shows what changes in the resolved metadata.
 6. **After the Sphereon upgrade:**
    - `metadata_policy_crit` is fixed;
    - a short lifetime, with the server's automatic renewal, once the Procivis issuers fetch their Entity Configurations often enough;

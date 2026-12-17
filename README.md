@@ -21,11 +21,13 @@ Auth Server (AUTH_URL)
 
 **Frontend** (`public/`) — Vanilla HTML/CSS/JS. No build step. Displays a table of subordinate entities with add/edit/delete actions and fills in the form from the entity's Entity Configuration. Our statement carries only the parameters that the Trust Anchor asserts; the role chips show how the metadata the entity serves at `.well-known` differs from its Entity Configuration.
 
-**Database** (`db.js`) — Knex query builder with SQLite (development) or PostgreSQL (production). Stores this UI's own data: users, login sessions, and each subordinate's tenant and entity types. Everything the federation publishes lives in the Trust Registry API.
+**Database** (`db.js`) — Knex query builder with SQLite (development) or PostgreSQL (production). Stores this UI's own data: users, login sessions, and each subordinate's tenant, entity types and latest check results. Everything the federation publishes lives in the Trust Registry API.
 
 **Tenant model** — The Trust Registry supports multiple tenants (federation operators), each identified by an account username. Users are assigned to a tenant and can only see and manage that tenant's subordinates. Admin users can see all tenants.
 
 **Entity Configurations** — Most subordinates sign their own Entity Configuration, and the UI only publishes a Subordinate Statement with their keys. For software without federation support, an administrator can have the registry create and sign one: the registry then holds the entity's key in an account, and the entity serves a copy it downloads with the list's "get" link. After each change the list shows "waiting for the entity to install it" until the entity serves the new version.
+
+**Checks** — Before publishing a statement, the server checks that the Trust Chain would work: the Entity Configuration is signed by a key in the statement, and its `authority_hints` include this Trust Anchor. If not, only an administrator can save anyway. The subordinate list shows what the latest check of each published statement found: broken chains, key rotations under way, values that differ from the entity's own, and links that don't work. A subordinate is checked after it is saved, with **Check now**, and daily if `scripts/check-subordinates.js` is scheduled (see [Daily checks](#daily-checks)).
 
 ## Environment variables
 
@@ -187,6 +189,22 @@ git stash
 git pull
 npm ci
 pm2 restart ${HOSTNAME} --update-env
+```
+
+### Daily checks
+
+`scripts/check-subordinates.js` checks every subordinate, prints a report and saves the results for the subordinate list. It changes nothing in the registry. It exits with 1 if a Trust Chain doesn't work or a subordinate could not be checked.
+
+Try it in the app's directory, with the environment variables set. Start the new version of the app once before that, since it adds a column to the database.
+
+```sh
+node scripts/check-subordinates.js
+```
+
+To run it every morning, add this with `crontab -e`. It expects the `export` lines of the environment variables in `env.sh` in the app's directory:
+
+```text
+0 6 * * * cd $HOME/github/trustregistry-ui && . ./env.sh && node scripts/check-subordinates.js > $HOME/subordinate-checks.log 2>&1
 ```
 
 ### Upgrading to the subordinates table
